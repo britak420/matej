@@ -450,6 +450,12 @@ impl Installer {
         let dir = self.staged_dir(&verified.id);
         fs::create_dir_all(&dir)?;
         let path = dir.join(ARTIFACT_FILE);
+        // Do not truncate an existing artifact or follow its final symlink.
+        // Unix is this installer's supported activation profile; keep the
+        // existing staging behavior on other targets without a durability claim.
+        #[cfg(unix)]
+        mini_durable::atomic_replace(&path, &bytes)?;
+        #[cfg(not(unix))]
         fs::write(&path, &bytes)?;
 
         self.append_event(

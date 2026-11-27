@@ -83,7 +83,7 @@ against a concurrent writer after the read. Event append now flushes the log
 file and, on Unix, its parent directory before returning success. A flush
 failure may leave an event visible: stop and inspect rather than blindly retry.
 This does not make the entire installation crash-safe. Durable creation of the
-installer root/ancestors, artifact and pointer/rollback-marker barriers,
+installer root/ancestors and pointer/rollback-marker barriers,
 crash-atomic multi-file transitions, and concurrent-process exclusion remain
 open. Non-Unix event appends have only a file flush, without a directory-entry
 durability claim. Process-restart tests do not establish power-loss safety.
@@ -104,7 +104,7 @@ durability claim. Process-restart tests do not establish power-loss safety.
 
 ## Tests
 
-`tests/installer.rs` — 11 adversarial/integration tests against real files
+`tests/installer.rs` — 13 adversarial/integration tests against real files
 on real disk (fresh temp directory per test), covering: the full happy
 path; a claimed digest that doesn't match the real assembled bytes
 (refused at staging); on-disk corruption of a staged artifact between
@@ -123,3 +123,17 @@ accepts writes but rejects file flushes; a write/search-only directory prevents
 opening the parent for flushing. The latter test must run unprivileged (it
 reports that the fault cannot be exercised when privileges bypass permissions).
 Both cases must fail before an artifact is staged or an active pointer changes.
+
+On Unix, staging publishes artifact bytes through `mini-durable::atomic_replace`:
+write a new temporary file, flush it, rename it onto the artifact name, then flush
+the containing directory before recording `Staged`. Failure before rename leaves
+an existing artifact intact; failure after rename may have published the new
+bytes and requires inspection. The final artifact symlink is replaced rather
+than followed. Ancestor-directory symlinks and concurrent writers remain outside
+this owner-controlled-directory guarantee. Non-Unix staging retains its prior
+behavior and does not claim these Unix publication guarantees.
+
+The additional staging tests cover a final-component symlink targeting unrelated
+user data and denied temporary-file creation while a complete artifact exists.
+The permission case must run as an unprivileged user. These tests do not simulate
+physical disk-full or power loss, and staging does not authorize activation.

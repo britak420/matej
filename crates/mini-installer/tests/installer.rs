@@ -371,3 +371,61 @@ fn activation_rechecks_bytes_after_owner_approval_wait() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn staging_replaces_artifact_symlink_without_following_it() {
+    let dir = tempdir("artifact-symlink");
+    let installer = Installer::new(&dir).unwrap();
+    let mut store = Store::new(MemoryBackend::new());
+    let release = a_verified_release(&mut store, 100, b"release binary", "1.0.0");
+    let outside = dir.join("unrelated-user-data");
+    fs::write(&outside, b"preserve me").unwrap();
+    let staged_dir = dir.join("staged").join(release.id.as_str());
+    fs::create_dir_all(&staged_dir).unwrap();
+    let artifact = staged_dir.join("artifact");
+    std::os::unix::fs::symlink(&outside, &artifact).unwrap();
+
+    let staged = installer.stage(&store, &release, 100).unwrap();
+    assert_eq!(fs::read(&outside).unwrap(), b"preserve me");
+    assert!(!fs::symlink_metadata(&artifact)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read(&staged.path).unwrap(), b"release binary");
+    assert!(installer.current().unwrap().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_failure_preserves_existing_complete_artifact() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir("artifact-create-denied");
+    let installer = Installer::new(&dir).unwrap();
+    let mut store = Store::new(MemoryBackend::new());
+    let release = a_verified_release(&mut store, 110, b"release binary", "1.0.0");
+    let staged_dir = dir.join("staged").join(release.id.as_str());
+    fs::create_dir_all(&staged_dir).unwrap();
+    let artifact = staged_dir.join("artifact");
+    fs::write(&artifact, b"prior complete artifact").unwrap();
+    fs::set_permissions(&staged_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = staged_dir.join("permission-probe");
+    if fs::write(&probe, b"").is_ok() {
+        fs::set_permissions(&staged_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        eprintln!("temporary-file permission fault requires an unprivileged user");
+        return;
+    }
+    let result = installer.stage(&store, &release, 100);
+    fs::set_permissions(&staged_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(result, Err(InstallerError::Io(_))), "{result:?}");
+    assert_eq!(fs::read(&artifact).unwrap(), b"prior complete artifact");
+    assert!(installer.current().unwrap().is_none());
+    assert!(!installer
+        .event_log()
+        .unwrap()
+        .iter()
+        .any(|event| event.kind == mini_installer::InstallEventKind::Staged));
+    fs::remove_dir_all(dir).unwrap();
+}
