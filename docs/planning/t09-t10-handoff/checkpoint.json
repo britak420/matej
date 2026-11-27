@@ -77,6 +77,15 @@
       "dependency_owner": "T10 installer and T09 CLI consumer; independent review not yet performed",
       "next_action": "Review and harden the multi-file activation recovery transaction, preserving explicit owner approval.",
       "release_impact": "Prevents success acknowledgment and subsequent staging when the first log barrier fails; not a full crash-safety claim."
+    },
+    {
+      "requirement": "Stage Unix artifact bytes without following final symlinks or truncating existing artifacts on failed publication",
+      "implementation": "8d956c0ee90981adac7e64dda0e5aa5b861300f7; Unix-only mini-durable dependency and atomic_replace at artifact write. Cargo.lock only adds the existing workspace dependency.",
+      "evidence": "Before fix, symlink regression failed because unrelated target data was overwritten. After fix, all 30 installer integration tests passed as Linux uid 1000, including denied temporary-file creation preserving prior bytes and no Staged event. Rust 1.95.0 cargo test --locked --offline --no-run, rustfmt and Clippy all-targets with warnings denied passed.",
+      "gap": "Ancestor directories remain owner-controlled; no concurrent-writer protection, physical power-loss/disk-full evidence, or non-Unix staging hardening. A barrier failure after rename may leave new bytes published. Installer-root creation and activation/rollback multi-file transaction remain open.",
+      "dependency_owner": "T10 installer, T06 durability primitive; external review not performed",
+      "next_action": "Review exact patch and address transaction ordering/recovery before claiming crash-safe installation.",
+      "release_impact": "Unix staging no longer truncates the existing artifact directly or follows its final symlink; explicit activation approval remains separate."
     }
   ],
   "current_review_handoffs": [
@@ -141,16 +150,17 @@
     "status": "implemented and tested locally; not published, independently reviewed or release-authorized",
     "change": "atomic_replace only cleans up a temporary file it successfully created; preserves existing recovery data on name collision",
     "evidence": "Rust 1.95.0 direct rustc on Linux in pinned Docker image: collision regression failed before fix (pre-existing file deleted), passed after fix; all 3 library unit tests passed. No Cargo workspace, dependant, Windows or physical-device validation claimed. Cargo test --locked -p mini-durable -p mini-store passed in pinned Rust 1.95.0 Linux container using host CA bundle (certificate verification enabled). git diff --check passed.",
-    "next_action": "Address installer crash-atomic activation/rollback and artifact/pointer barriers with fault tests; current log flush alone does not establish power-loss safety. Continue without pushing or opening a PR.",
+    "next_action": "Harden installer-root creation and activation/rollback pointer transaction with deterministic failure recovery; refresh active upstream work first. No push or PR.",
     "goal_source": "goal-source.txt contains full PDF extraction",
     "historical_record_warning": "Earlier records below are historical. PRs 371,373,377,378 now confirmed merged; open PR 433 handles retrieval/Beta and does not touch mini-durable.",
     "remaining_gates": "Full T09/T10 acceptance, independent reviews, target validation, canonical checkpoint and release approvals remain unfulfilled.",
-    "source_commit": "2f7324fd9f65930d4ebaa8fd65cc85d9f67ba738",
+    "source_commit": "8d956c0ee90981adac7e64dda0e5aa5b861300f7",
     "signing": "Signed commit was attempted and failed because no usable signing setup exists. CONTRIBUTING asks for signatures but no commit.gpgsign or signing key is configured; user authorized local commits and routine decisions. Checkpoints are explicitly unsigned, with no signing configuration or control disabled.",
     "commits": {
       "temporary_collision": "d5fa162271fb2d26180a1742037c7e7c0b1aae78",
       "restore_validation": "781f0578f2d6bac4f667eecc52c7afae0b557d14",
-      "installer_integrity_and_log_flush": "2f7324fd9f65930d4ebaa8fd65cc85d9f67ba738"
+      "installer_integrity_and_log_flush": "2f7324fd9f65930d4ebaa8fd65cc85d9f67ba738",
+      "unix_atomic_artifact_staging": "8d956c0ee90981adac7e64dda0e5aa5b861300f7"
     }
   },
   "source_digests": {
@@ -158,20 +168,22 @@
     "crates/mini-durable/tests/temp_collision.rs": "aa735a952e0ecdfcc9935f96d8aaaf9777c71fec3f756c1274f7df023527641d",
     "deploy/backup/state_archive.py": "4eb32b2395bef7e977e27f81c28127d675d29b2c6eab2de45688c08d17e6422c",
     "deploy/backup/test_state_archive.py": "52a747335cb486426df5c4da41623c9c61a81553fe6f1a5bd64f1a4c477caeab",
-    "crates/mini-installer/src/lib.rs": "8e3701ddc11252bdffc3d8899f25c3c102b37f2812f927dcc692f7d53b63a453",
-    "crates/mini-installer/tests/installer.rs": "cf7aa2fdc9a48260e86fec2c9b4d25bdbbf17299927dd90580fab0bd164d07b0",
-    "crates/mini-installer/README.md": "7512faac8764e4f2590d6f05ea489061a4cb1e617068ce6f078943a12a7b766f",
+    "crates/mini-installer/src/lib.rs": "d4cb9a042a1cec5a02be77922675fd1c249b49303241f01634c98a52697bef02",
+    "crates/mini-installer/tests/installer.rs": "312c32f51e4e5a2807930cbe23294b86e9a1df788c29340eeeeced4abeea95ba",
+    "crates/mini-installer/README.md": "02a77165b617320c9b1b2f1c1a4ed02ee52ca5d8ce496419fc3e8a61b69369f9",
     "crates/mini-installer/src/event_log.rs": "5f2e7d79fa2a9ac34ee7ef5d48edb1baa43b413301f6874309ef2f08b5e49488",
-    "crates/mini-installer/tests/event_log.rs": "567215d7dcb43a7fc88bf3bff8a7fb4c5d3253ce95f04f36990fce1f9fb7c773"
+    "crates/mini-installer/tests/event_log.rs": "567215d7dcb43a7fc88bf3bff8a7fb4c5d3253ce95f04f36990fce1f9fb7c773",
+    "Cargo.lock": "6243dc494843f428f889a93758c594cb073b1c652e22d27b99a765c69ac3946e",
+    "crates/mini-installer/Cargo.toml": "743b00b636d87bcecc478aefd0d43b0e497ae11d63693cf8db4af1aca7de5c43"
   },
   "validation_environment": {
     "image": "rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1",
     "host_test_uid": 1000,
     "dependency_policy": "Cargo.lock unchanged; --locked, --offline after verified-TLS download using host CA bundle",
     "installer_test_binaries": {
-      "event_log-f3c83fd410f36432": "1c1e0a43e3c3717a8f47382ba09e5f1a537a715703156b74d11cf54db29fd826",
-      "installer-571c9e816f67a84b": "1b827faab5da93697a1d4e746e409d7b1daf44af08e5d6d3b3613e4c13e7ab97",
-      "cross_process_reconstruction-e51b742655604651": "9fefd6c93910303778284c8cd4ef4def15958431032b8085c9cee25929400308"
+      "event_log-8e3fa96d0a0db671": "57afed05c78b14e7f61cec77d6c2c7fe16bc5c745bc81066da9960b136b24516",
+      "installer-55358400f7dba974": "b740a0ec972dfe7d6727cd3226e37bf6623a921cf7aa185bdb4ca05dbfa318df",
+      "cross_process_reconstruction-85e33e065eebfd61": "b5a05c9f85150ffacf38c2fb22ebfbb99617de0aecb94efe2a8cd27f7f1eed74"
     }
   }
 }
