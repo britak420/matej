@@ -9,6 +9,7 @@ import argparse
 import os
 from pathlib import Path, PurePosixPath
 import shutil
+import stat
 import tarfile
 
 MAX_MEMBERS = 100_000
@@ -25,7 +26,15 @@ def sync_directory(path):
 
 
 def sync_tree(path):
-    for base, dirs, files in os.walk(path, followlinks=False):
+    # os.walk silently skips unreadable roots/subtrees unless onerror raises.
+    # Publication must not claim durability for entries we never inspected.
+    if not stat.S_ISDIR(Path(path).lstat().st_mode):
+        raise ValueError("state root must be a real directory")
+
+    def fail_walk(error):
+        raise error
+
+    for base, dirs, files in os.walk(path, followlinks=False, onerror=fail_walk):
         for name in dirs + files:
             item = Path(base) / name
             if item.is_symlink():
@@ -36,7 +45,7 @@ def sync_tree(path):
                 raise ValueError("state contains a special file")
             with item.open("rb") as stream:
                 os.fsync(stream.fileno())
-    for base, _, _ in os.walk(path, topdown=False):
+    for base, _, _ in os.walk(path, topdown=False, followlinks=False, onerror=fail_walk):
         sync_directory(base)
 
 
