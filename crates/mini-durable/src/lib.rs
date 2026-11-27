@@ -107,11 +107,13 @@ pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
     let temp = parent(path).join(temp_name);
+    // Only clean up a temporary file successfully created by this attempt.
+    // A collision may contain recovery data from a previous process.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
