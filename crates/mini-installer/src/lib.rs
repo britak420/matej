@@ -554,6 +554,35 @@ impl Installer {
         if !target.is_dir() {
             return Err(InstallerError::StagedArtifactMissing);
         }
+        // Approval may arrive in a later process, long after preflight. Bind
+        // the bytes being activated to the recorded preflight digest again,
+        // before recording approval or changing either installation pointer.
+        // The log supplies integrity evidence, never owner authorization.
+        let preflight = self.last_event_for(&passed.release_id)?;
+        if preflight.kind != InstallEventKind::AwaitingOwnerApproval {
+            return Err(InstallerError::WrongState {
+                release_id: passed.release_id.clone(),
+                expected: InstallEventKind::AwaitingOwnerApproval,
+                found: preflight.kind,
+            });
+        }
+        let expected_digest = preflight
+            .artifact_digest
+            .ok_or(InstallerError::CorruptCurrentLink)?;
+        if preflight.to_version.as_ref() != Some(&passed.version) {
+            return Err(InstallerError::CorruptCurrentLink);
+        }
+        let bytes = fs::read(target.join(ARTIFACT_FILE)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                InstallerError::StagedArtifactMissing
+            } else {
+                InstallerError::Io(e)
+            }
+        })?;
+        if HashAlgorithm::Blake3.digest(&bytes) != expected_digest {
+            return Err(InstallerError::DigestMismatch);
+        }
+
         let previous = self.current()?;
         let from_version = match &previous {
             Some(prev) => self.version_of(prev)?,

@@ -459,3 +459,59 @@ fn stale_rollback_target_fails_verification() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+/// /dev/null accepts write_all but rejects fsync on Linux. This exercises
+/// the real syscall failure without pretending a process exit is power loss.
+#[cfg(target_os = "linux")]
+#[test]
+fn stage_refuses_a_log_whose_file_cannot_be_flushed() {
+    let dir = tempdir("unflushable-log");
+    let installer = Installer::new(&dir).unwrap();
+    let mut store = Store::new(MemoryBackend::new());
+    let release = a_verified_release(&mut store, 80, b"binary", "1.0.0");
+    std::os::unix::fs::symlink("/dev/null", dir.join("event_log.bin")).unwrap();
+    let result = installer.stage(&store, &release, 100);
+    assert!(
+        matches!(
+            result,
+            Err(mini_installer::InstallerError::Log(InstallLogError::Io(_)))
+        ),
+        "{result:?}"
+    );
+    assert!(!dir.join("staged").join(release.id.as_str()).exists());
+    assert!(installer.current().unwrap().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stage_refuses_a_log_whose_parent_cannot_be_flushed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir("unflushable-log-parent");
+    let installer = Installer::new(&dir).unwrap();
+    let mut store = Store::new(MemoryBackend::new());
+    let release = a_verified_release(&mut store, 90, b"binary", "1.0.0");
+    // Search/write permission permits log creation, but opening the directory
+    // for the flush requires read permission. Run as an unprivileged user.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    if fs::read_dir(&dir).is_ok() {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        eprintln!("directory permission fault requires an unprivileged user");
+        return;
+    }
+    let result = installer.stage(&store, &release, 100);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(
+            result,
+            Err(mini_installer::InstallerError::Log(InstallLogError::Io(_)))
+        ),
+        "{result:?}"
+    );
+    // A failed parent flush may leave the written event visible; it must not
+    // be mistaken for a completed staging operation or silently retried.
+    assert!(!dir.join("staged").join(release.id.as_str()).exists());
+    assert!(installer.current().unwrap().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -68,6 +68,26 @@ crate's own code never self-invokes activation) — the same honest limit
 rollback on a failed health check returns the device to whatever was
 *already running* — the opposite of forcing new software onto it.
 
+## Activation-time integrity
+
+Owner approval can arrive after preflight, including after a process restart.
+Activation requires the recorded awaiting-approval state and rechecks the
+artifact against that preflight digest before recording approval or changing
+installation pointers. Missing or changed bytes leave the current release,
+rollback marker, and event log unchanged. Matching explicit owner approval
+remains required; the log is integrity evidence, not authorization.
+
+The installation directory must remain owner-controlled and writers must be
+serialized by the caller. Rechecking does not make the artifact immutable
+against a concurrent writer after the read. Event append now flushes the log
+file and, on Unix, its parent directory before returning success. A flush
+failure may leave an event visible: stop and inspect rather than blindly retry.
+This does not make the entire installation crash-safe. Durable creation of the
+installer root/ancestors, artifact and pointer/rollback-marker barriers,
+crash-atomic multi-file transitions, and concurrent-process exclusion remain
+open. Non-Unix event appends have only a file flush, without a directory-entry
+durability claim. Process-restart tests do not establish power-loss safety.
+
 ## Honest limits
 
 - **Unix-only.** Activation is a `symlink`/`rename` swap
@@ -84,7 +104,7 @@ rollback on a failed health check returns the device to whatever was
 
 ## Tests
 
-`tests/installer.rs` — 10 adversarial/integration tests against real files
+`tests/installer.rs` — 11 adversarial/integration tests against real files
 on real disk (fresh temp directory per test), covering: the full happy
 path; a claimed digest that doesn't match the real assembled bytes
 (refused at staging); on-disk corruption of a staged artifact between
@@ -93,5 +113,13 @@ the wrong release (refused); a staged directory removed out from under an
 in-flight activation (refused); a failed health check rolling back to the
 prior release; a failed health check on the very first activation (leaves
 nothing marked active); rolling back with nothing recorded (clean error);
-rollback not toggling back and forth on repeated calls; and a full
-upgrade-then-explicit-rollback round trip.
+rollback not toggling back and forth on repeated calls; a full
+upgrade-then-explicit-rollback round trip; and changed/missing artifact rejection
+after the approval wait, with or without reconstructed preflight and an existing
+active release.
+
+`tests/event_log.rs` also exercises actual flush failures on Linux: `/dev/null`
+accepts writes but rejects file flushes; a write/search-only directory prevents
+opening the parent for flushing. The latter test must run unprivileged (it
+reports that the fault cannot be exercised when privileges bypass permissions).
+Both cases must fail before an artifact is staged or an active pointer changes.

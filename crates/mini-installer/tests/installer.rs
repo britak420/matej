@@ -316,3 +316,58 @@ fn an_upgrade_then_explicit_rollback_round_trips_correctly() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn activation_rechecks_bytes_after_owner_approval_wait() {
+    for (reconstructed, existing) in [(false, false), (true, false), (false, true), (true, true)] {
+        for missing in [false, true] {
+            let dir = tempdir("changed-after-preflight");
+            let mut store = Store::new(MemoryBackend::new());
+            let release = a_verified_release(&mut store, 60, b"approved binary", "1.0.0");
+            let installer = Installer::new(&dir).unwrap();
+            if existing {
+                let old = a_verified_release(&mut store, 70, b"old binary", "0.9.0");
+                let staged = installer.stage(&store, &old, 10).unwrap();
+                let passed = installer.preflight(&staged, 20).unwrap();
+                let activation = installer
+                    .activate(&passed, &OwnerApproval::new(old.id, 30))
+                    .unwrap();
+                installer.health_check(activation, || true, 40).unwrap();
+            }
+            let staged = installer.stage(&store, &release, 100).unwrap();
+            let passed = installer.preflight(&staged, 200).unwrap();
+            let passed = if reconstructed {
+                Installer::new(&dir)
+                    .unwrap()
+                    .preflight_passed(&release.id)
+                    .unwrap()
+            } else {
+                passed
+            };
+            let before = fs::read(dir.join("event_log.bin")).unwrap();
+            let current = installer.current().unwrap();
+            let previous = fs::read(dir.join("previous")).ok();
+            if missing {
+                fs::remove_file(&staged.path).unwrap();
+            } else {
+                fs::write(&staged.path, b"tampered binary").unwrap();
+            }
+            let result = installer.activate(&passed, &OwnerApproval::new(release.id.clone(), 300));
+            if missing {
+                assert!(
+                    matches!(result, Err(InstallerError::StagedArtifactMissing)),
+                    "{result:?}"
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(InstallerError::DigestMismatch)),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(installer.current().unwrap(), current);
+            assert_eq!(fs::read(dir.join("previous")).ok(), previous);
+            assert_eq!(fs::read(dir.join("event_log.bin")).unwrap(), before);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
