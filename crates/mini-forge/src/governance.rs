@@ -42,6 +42,7 @@ use did_mini::{Controller, Did};
 use mini_objects::{Object, ObjectBuilder, ObjectId, ObjectType, Payload};
 use mini_store::{Backend, Store};
 
+use crate::links;
 use crate::oracle::{author_verified, IdentityOracle};
 use crate::{take_str, valid_name, ForgeError, Result, MAX_VERSION_BYTES};
 
@@ -635,11 +636,8 @@ pub fn resolve_project<B: Backend>(
             if e.object_type != ObjectType::Custom(CHAIN_TYPE.to_string()) {
                 continue;
             }
-            let prev_ok = e.links.iter().any(|l| l.rel == "prev" && l.target == tip);
-            let proj_ok = e
-                .links
-                .iter()
-                .any(|l| l.rel == "project" && l.target == *project_id);
+            let prev_ok = links::chain::extends(&e, &tip);
+            let proj_ok = links::chain::in_project(&e, project_id);
             if !prev_ok || !proj_ok {
                 continue;
             }
@@ -690,8 +688,8 @@ fn entry_is_valid<B: Backend>(
     };
     match entry {
         ParsedChainEntry::Merge => {
-            let pr_id = match e.links.iter().find(|l| l.rel == "pr") {
-                Some(l) => l.target.clone(),
+            let pr_id = match links::chain::pr(e) {
+                Some(target) => target.clone(),
                 None => return Ok(false),
             };
             let pr = match store.get(&pr_id) {
@@ -712,30 +710,18 @@ fn entry_is_valid<B: Backend>(
             // Lineage: the PR must target THIS project, and have been built
             // against the entry it is being merged onto (its `base` == entry
             // `prev`) — no cross-project or stale-base merges.
-            let pr_project = pr
-                .links
-                .iter()
-                .find(|l| l.rel == "project")
-                .map(|l| &l.target);
+            let pr_project = links::pr::project(&pr);
             if pr_project != Some(project_id) {
                 return Ok(false);
             }
-            let entry_prev = e
-                .links
-                .iter()
-                .find(|l| l.rel == "prev")
-                .map(|l| l.target.clone());
-            let pr_base = pr
-                .links
-                .iter()
-                .find(|l| l.rel == "base")
-                .map(|l| l.target.clone());
+            let entry_prev = links::chain::prev(e).cloned();
+            let pr_base = links::pr::base(&pr).cloned();
             if entry_prev.is_none() || pr_base != entry_prev {
                 return Ok(false);
             }
             // The head must exist and be a real commit.
-            let head = match pr.links.iter().find(|l| l.rel == "head") {
-                Some(l) => l.target.clone(),
+            let head = match links::pr::head(&pr) {
+                Some(target) => target.clone(),
                 None => return Ok(false),
             };
             match store.get(&head) {
@@ -763,22 +749,10 @@ fn apply_entry<B: Backend>(
     let entry = parse_chain_entry_payload_strict(e).ok_or(ForgeError::BadObject)?;
     match entry {
         ParsedChainEntry::Merge => {
-            let pr_id = e
-                .links
-                .iter()
-                .find(|l| l.rel == "pr")
-                .ok_or(ForgeError::BadObject)?
-                .target
-                .clone();
+            let pr_id = links::chain::pr(e).ok_or(ForgeError::BadObject)?.clone();
             let pr = store.get(&pr_id)?;
             let (branch, _title) = parse_pr_payload_strict(&pr).ok_or(ForgeError::BadObject)?;
-            let head = pr
-                .links
-                .iter()
-                .find(|l| l.rel == "head")
-                .ok_or(ForgeError::BadObject)?
-                .target
-                .clone();
+            let head = links::pr::head(&pr).ok_or(ForgeError::BadObject)?.clone();
             match branches.iter_mut().find(|(n, _)| *n == branch) {
                 Some((_, h)) => *h = head,
                 None => branches.push((branch, head)),
@@ -918,12 +892,9 @@ fn inspect_proposal_with_state<B: Backend>(
     }
     let (branch, title) = parse_pr_payload_strict(&pr).ok_or(ForgeError::BadObject)?;
     let link = |rel: &str| -> Result<ObjectId> {
-        let mut links = pr.links.iter().filter(|l| l.rel == rel);
-        let target = links.next().ok_or(ForgeError::BadObject)?.target.clone();
-        if links.next().is_some() {
-            return Err(ForgeError::BadObject);
-        }
-        Ok(target)
+        links::exactly_one(&pr, rel)
+            .cloned()
+            .ok_or(ForgeError::BadObject)
     };
     if pr.links.len() != 3 {
         return Err(ForgeError::BadObject);

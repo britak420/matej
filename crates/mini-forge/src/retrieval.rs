@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use mini_objects::{ObjectId, ObjectType};
 use mini_store::{Backend, Store};
 
+use crate::links;
 use crate::{
     ForgeError, Result, APPROVE_TYPE, ATTEST_TYPE, CHAIN_TYPE, EXECUTABLE_FILE_TYPE, FILE_TYPE,
     PROJECT_TYPE, PR_TYPE, TREE_TYPE,
@@ -289,11 +290,8 @@ fn select_closure<S: ObjectSource>(store: &S, release_id: &ObjectId) -> Result<V
     if release.object_type != ObjectType::RELEASE {
         return Err(ForgeError::BadObject);
     }
-    let project_id = release
-        .links
-        .iter()
-        .find(|l| l.rel == "project")
-        .map(|l| l.target.clone())
+    let project_id = links::release::project(&release)
+        .cloned()
         .ok_or(ForgeError::BadObject)?;
 
     let mut selected = Vec::new();
@@ -405,18 +403,10 @@ fn in_project(object: &mini_objects::Object, id: &ObjectId, project: &ObjectId) 
         return id == project;
     }
     if CHAIN.matches(ty) {
-        return object
-            .links
-            .iter()
-            .any(|l| l.rel == "project" && l.target == *project);
+        return links::chain::in_project(object, project);
     }
     if PR.matches(ty) {
-        return object
-            .links
-            .iter()
-            .find(|l| l.rel == "project")
-            .map(|l| &l.target)
-            == Some(project);
+        return links::pr::project(object) == Some(project);
     }
     true
 }
@@ -1272,5 +1262,50 @@ mod tests {
         assert!(ids.contains(tree.id()));
         assert!(!ids.contains(&stray_tree), "file entry served a tree");
         assert!(!ids.contains(file.id()), "directory entry served a file");
+    }
+
+    /// The selector's forward edges must read each relation the way the
+    /// verifiers do. `links::SEMANTICS` is the single reference for that; this
+    /// test fails if an edge table drifts from it.
+    #[test]
+    fn selector_edge_modes_conform_to_the_verifiers_link_semantics() {
+        use crate::links::{Read, SEMANTICS};
+        let tables: [(&str, &[Forward]); 3] = [
+            ("release", RELEASE_EDGES),
+            ("pr", PR_EDGES),
+            ("chain", CHAIN_EDGES),
+        ];
+        let mut checked = 0;
+        for (owner, edges) in tables {
+            for edge in edges {
+                let (_, _, read) = SEMANTICS
+                    .iter()
+                    .find(|(o, r, _)| *o == owner && *r == edge.rel)
+                    .unwrap_or_else(|| panic!("{owner}.{} has no verifier semantics", edge.rel));
+                let ok = match (read, edge.mode) {
+                    (Read::First, Mode::First) => true,
+                    (Read::Any, Mode::Many) => true,
+                    // A strict relation tolerates no repeats at all.
+                    (Read::Strict, Mode::Single) => true,
+                    _ => false,
+                };
+                assert!(
+                    ok,
+                    "{owner}.{} is read {read:?} but selected {:?}",
+                    edge.rel,
+                    edge_mode_name(edge.mode)
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 5, "the conformance test checked too few edges");
+    }
+
+    fn edge_mode_name(mode: Mode) -> &'static str {
+        match mode {
+            Mode::Single => "Single",
+            Mode::First => "First",
+            Mode::Many => "Many",
+        }
     }
 }

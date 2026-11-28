@@ -1,9 +1,9 @@
 {
   "counts": {
     "crates": 96,
-    "files": 1313,
+    "files": 1314,
     "headings": 4377,
-    "rust_symbols": 15915
+    "rust_symbols": 15928
   },
   "crates": {
     "askama_derive": {
@@ -1949,7 +1949,7 @@
       ],
       "lines": 523,
       "path": "README.md",
-      "sha256": "3ccb695a9cc7d1d323cf820503cad3324876e3707ea55a49bef8a35560079444",
+      "sha256": "b6f09e645727171ed98b15328011520b2c783c99d26f757a828275e6240d06fb",
       "symbols": [],
       "title": "Mininet"
     },
@@ -55480,7 +55480,7 @@
       "title": "use std::collections::BTreeMap;"
     },
     {
-      "bytes": 42393,
+      "bytes": 41537,
       "group": "crate:mini-forge",
       "headings": [],
       "keywords": [
@@ -55505,314 +55505,314 @@
         "many",
         "type",
         "str",
-        "usize",
         "least",
-        "max_maintainers"
+        "max_maintainers",
+        "approve"
       ],
-      "lines": 1203,
+      "lines": 1174,
       "path": "crates/mini-forge/src/governance.rs",
-      "sha256": "c1ca54bc0895b992309cce04f4d97b381de4280f5a370ef1e2f6968ae9a9121d",
+      "sha256": "fb300df32db0cd5cbf7338a836d21e926b3059e88d4305db4a6d08b87332d6ff",
       "symbols": [
         {
           "kind": "const",
-          "line": 49,
+          "line": 50,
           "name": "PROJECT_TYPE"
         },
         {
           "kind": "const",
-          "line": 51,
+          "line": 52,
           "name": "PR_TYPE"
         },
         {
           "kind": "const",
-          "line": 53,
+          "line": 54,
           "name": "APPROVE_TYPE"
         },
         {
           "kind": "const",
-          "line": 55,
+          "line": 56,
           "name": "CHAIN_TYPE"
         },
         {
           "kind": "const",
-          "line": 57,
+          "line": 58,
           "name": "MAX_MAINTAINERS"
         },
         {
           "kind": "const",
-          "line": 59,
+          "line": 60,
           "name": "MAX_TITLE_BYTES"
         },
         {
           "kind": "const",
-          "line": 61,
+          "line": 62,
           "name": "MAX_CHAIN_LEN"
         },
         {
           "kind": "const",
-          "line": 71,
+          "line": 72,
           "name": "PROTOCOL_MIN_APPROVALS"
         },
         {
           "kind": "const",
-          "line": 73,
+          "line": 74,
           "name": "ENTRY_MERGE"
         },
         {
           "kind": "const",
-          "line": 74,
+          "line": 75,
           "name": "ENTRY_AMEND"
         },
         {
           "kind": "const",
-          "line": 75,
+          "line": 76,
           "name": "VERDICT_APPROVE"
         },
         {
           "kind": "struct",
-          "line": 79,
+          "line": 80,
           "name": "Policy"
         },
         {
           "kind": "impl",
-          "line": 86,
+          "line": 87,
           "name": "Policy"
         },
         {
           "kind": "fn",
-          "line": 87,
+          "line": 88,
           "name": "contains"
         },
         {
           "kind": "fn",
-          "line": 97,
+          "line": 98,
           "name": "valid_policy"
         },
         {
           "kind": "fn",
-          "line": 121,
+          "line": 122,
           "name": "valid_policy_for_protocol_repo"
         },
         {
           "kind": "fn",
-          "line": 129,
+          "line": 130,
           "name": "encode_policy"
         },
         {
           "kind": "fn",
-          "line": 137,
+          "line": 138,
           "name": "decode_policy"
         },
         {
           "kind": "fn",
-          "line": 160,
+          "line": 161,
           "name": "project"
         },
         {
           "kind": "fn",
-          "line": 185,
+          "line": 186,
           "name": "propose"
         },
         {
           "kind": "fn",
-          "line": 221,
+          "line": 222,
           "name": "approve"
         },
         {
           "kind": "const",
-          "line": 246,
+          "line": 247,
           "name": "AI_ASSIST_TYPE"
         },
         {
           "kind": "const",
-          "line": 249,
+          "line": 250,
           "name": "FINDINGS_TYPE"
         },
         {
           "kind": "const",
-          "line": 251,
+          "line": 252,
           "name": "MAX_FINDINGS_BYTES"
         },
         {
           "kind": "fn",
-          "line": 263,
+          "line": 264,
           "name": "declare_ai_assistance"
         },
         {
           "kind": "struct",
-          "line": 292,
+          "line": 293,
           "name": "AiAssistance"
         },
         {
           "kind": "fn",
-          "line": 303,
+          "line": 304,
           "name": "ai_assistance"
         },
         {
           "kind": "fn",
-          "line": 339,
+          "line": 340,
           "name": "parse_ai_assist_payload"
         },
         {
           "kind": "fn",
-          "line": 380,
+          "line": 381,
           "name": "record_findings"
         },
         {
           "kind": "struct",
-          "line": 409,
+          "line": 410,
           "name": "Findings"
         },
         {
           "kind": "fn",
-          "line": 421,
+          "line": 422,
           "name": "list_findings"
         },
         {
           "kind": "fn",
-          "line": 468,
+          "line": 469,
           "name": "merge"
         },
         {
           "kind": "fn",
-          "line": 494,
+          "line": 495,
           "name": "amend"
         },
         {
           "kind": "struct",
-          "line": 520,
+          "line": 521,
           "name": "ProjectState"
         },
         {
           "kind": "fn",
-          "line": 538,
+          "line": 539,
           "name": "quorum"
         },
         {
           "kind": "fn",
-          "line": 587,
+          "line": 588,
           "name": "resolve_project"
         },
         {
           "kind": "fn",
-          "line": 680,
+          "line": 678,
           "name": "entry_is_valid"
         },
         {
           "kind": "fn",
-          "line": 757,
+          "line": 743,
           "name": "apply_entry"
         },
         {
           "kind": "fn",
-          "line": 794,
+          "line": 768,
           "name": "put_str"
         },
         {
           "kind": "enum",
-          "line": 800,
+          "line": 774,
           "name": "ParsedChainEntry"
         },
         {
           "kind": "fn",
-          "line": 808,
+          "line": 782,
           "name": "parse_approval_payload_strict"
         },
         {
           "kind": "fn",
-          "line": 830,
+          "line": 804,
           "name": "parse_chain_entry_payload_strict"
         },
         {
           "kind": "fn",
-          "line": 858,
+          "line": 832,
           "name": "parse_pr_payload_strict"
         },
         {
           "kind": "struct",
-          "line": 882,
+          "line": 856,
           "name": "ProposalView"
         },
         {
           "kind": "fn",
-          "line": 900,
+          "line": 874,
           "name": "inspect_proposal"
         },
         {
           "kind": "fn",
-          "line": 908,
+          "line": 882,
           "name": "inspect_proposal_with_state"
         },
         {
           "kind": "const",
-          "line": 1001,
+          "line": 972,
           "name": "MAX_LISTING_PAGE"
         },
         {
           "kind": "const",
-          "line": 1004,
+          "line": 975,
           "name": "MAX_LISTING_VALIDATION_BYTES"
         },
         {
           "kind": "struct",
-          "line": 1008,
+          "line": 979,
           "name": "ListingLimits"
         },
         {
           "kind": "impl",
-          "line": 1019,
+          "line": 990,
           "name": "Default"
         },
         {
           "kind": "fn",
-          "line": 1020,
+          "line": 991,
           "name": "default"
         },
         {
           "kind": "struct",
-          "line": 1031,
+          "line": 1002,
           "name": "ProposalPage"
         },
         {
           "kind": "struct",
-          "line": 1036,
+          "line": 1007,
           "name": "ListingState"
         },
         {
           "kind": "fn",
-          "line": 1049,
+          "line": 1020,
           "name": "list_proposals_page"
         },
         {
           "kind": "fn",
-          "line": 1077,
+          "line": 1048,
           "name": "sorted_candidates"
         },
         {
           "kind": "fn",
-          "line": 1083,
+          "line": 1054,
           "name": "inspect_candidates"
         },
         {
           "kind": "fn",
-          "line": 1127,
+          "line": 1098,
           "name": "list_proposals"
         },
         {
           "kind": "struct",
-          "line": 1146,
+          "line": 1117,
           "name": "ProposalReview"
         },
         {
           "kind": "fn",
-          "line": 1154,
+          "line": 1125,
           "name": "proposal_reviews"
         }
       ],
       "title": "use did_mini::{Controller, Did};"
     },
     {
-      "bytes": 33157,
+      "bytes": 32981,
       "group": "crate:mini-forge",
       "headings": [],
       "keywords": [
@@ -55836,14 +55836,14 @@
         "root",
         "type",
         "const",
+        "links",
         "file_type",
         "executable_file_type",
-        "tree_type",
         "core"
       ],
-      "lines": 888,
+      "lines": 878,
       "path": "crates/mini-forge/src/lib.rs",
-      "sha256": "0aae14c61a9bad822c1148a354dff346f3ed7c76615954da4713c310d9e0fee5",
+      "sha256": "2757412f36f844c42b9161b5e6ed6aeb8497966610eadba680a10696950eb132",
       "symbols": [
         {
           "kind": "mod",
@@ -55873,270 +55873,362 @@
         {
           "kind": "mod",
           "line": 55,
-          "name": "oracle"
+          "name": "links"
         },
         {
           "kind": "mod",
           "line": 56,
+          "name": "oracle"
+        },
+        {
+          "kind": "mod",
+          "line": 57,
           "name": "release"
         },
         {
           "kind": "mod",
-          "line": 67,
+          "line": 68,
           "name": "retrieval"
         },
         {
           "kind": "const",
-          "line": 91,
+          "line": 92,
           "name": "FILE_TYPE"
         },
         {
           "kind": "const",
-          "line": 94,
+          "line": 95,
           "name": "EXECUTABLE_FILE_TYPE"
         },
         {
           "kind": "const",
-          "line": 96,
+          "line": 97,
           "name": "TREE_TYPE"
         },
         {
           "kind": "const",
-          "line": 98,
+          "line": 99,
           "name": "ATTEST_TYPE"
         },
         {
           "kind": "const",
-          "line": 100,
+          "line": 101,
           "name": "MAX_TREE_ENTRIES"
         },
         {
           "kind": "const",
-          "line": 102,
+          "line": 103,
           "name": "MAX_TREE_DEPTH"
         },
         {
           "kind": "const",
-          "line": 105,
+          "line": 106,
           "name": "MAX_CHECKOUT_FILES"
         },
         {
           "kind": "const",
-          "line": 107,
+          "line": 108,
           "name": "MAX_CHECKOUT_BYTES"
         },
         {
           "kind": "const",
-          "line": 109,
+          "line": 110,
           "name": "MAX_MESSAGE_BYTES"
         },
         {
           "kind": "const",
-          "line": 111,
+          "line": 112,
           "name": "MAX_VERSION_BYTES"
         },
         {
           "kind": "type",
-          "line": 114,
+          "line": 115,
           "name": "Result"
         },
         {
           "kind": "enum",
-          "line": 119,
+          "line": 120,
           "name": "ForgeError"
         },
         {
           "kind": "impl",
-          "line": 164,
+          "line": 165,
           "name": "core::fmt::Display"
         },
         {
           "kind": "fn",
-          "line": 165,
+          "line": 166,
           "name": "fmt"
         },
         {
           "kind": "impl",
-          "line": 201,
+          "line": 202,
           "name": "std::error::Error"
         },
         {
           "kind": "impl",
-          "line": 202,
+          "line": 203,
           "name": "From<StoreError>"
         },
         {
           "kind": "fn",
-          "line": 203,
+          "line": 204,
           "name": "from"
         },
         {
           "kind": "impl",
-          "line": 207,
+          "line": 208,
           "name": "From<mini_objects::ObjectError>"
         },
         {
           "kind": "fn",
-          "line": 208,
+          "line": 209,
           "name": "from"
         },
         {
           "kind": "impl",
-          "line": 212,
+          "line": 213,
           "name": "From<mini_media::MediaError>"
         },
         {
           "kind": "fn",
-          "line": 213,
+          "line": 214,
           "name": "from"
         },
         {
           "kind": "impl",
-          "line": 217,
+          "line": 218,
           "name": "From<did_mini::IdentityError>"
         },
         {
           "kind": "fn",
-          "line": 218,
+          "line": 219,
           "name": "from"
         },
         {
           "kind": "const",
-          "line": 225,
+          "line": 226,
           "name": "MAX_FILENAME_BYTES"
         },
         {
           "kind": "fn",
-          "line": 229,
+          "line": 230,
           "name": "file_name_is_well_formed"
         },
         {
           "kind": "struct",
-          "line": 249,
+          "line": 250,
           "name": "TreeEntry"
         },
         {
           "kind": "fn",
-          "line": 259,
+          "line": 260,
           "name": "put_file"
         },
         {
           "kind": "fn",
-          "line": 273,
+          "line": 274,
           "name": "put_executable_file"
         },
         {
           "kind": "fn",
-          "line": 288,
+          "line": 289,
           "name": "put_tree"
         },
         {
           "kind": "fn",
-          "line": 326,
+          "line": 327,
           "name": "read_tree"
         },
         {
           "kind": "fn",
-          "line": 379,
+          "line": 380,
           "name": "commit"
         },
         {
           "kind": "fn",
-          "line": 406,
+          "line": 407,
           "name": "set_branch"
         },
         {
           "kind": "fn",
-          "line": 431,
+          "line": 432,
           "name": "resolve_branch"
         },
         {
           "kind": "fn",
-          "line": 444,
+          "line": 445,
           "name": "checkout"
         },
         {
           "kind": "fn",
-          "line": 457,
+          "line": 458,
           "name": "checkout_with_modes"
         },
         {
           "kind": "fn",
-          "line": 476,
+          "line": 477,
           "name": "validated_commit_tree"
         },
         {
           "kind": "fn",
-          "line": 501,
+          "line": 502,
           "name": "commit_is_well_formed"
         },
         {
           "kind": "fn",
-          "line": 508,
+          "line": 509,
           "name": "commit_validation_cost"
         },
         {
           "kind": "struct",
-          "line": 526,
+          "line": 527,
           "name": "Budget"
         },
         {
           "kind": "fn",
-          "line": 532,
+          "line": 533,
           "name": "walk"
         },
         {
           "kind": "fn",
-          "line": 588,
+          "line": 589,
           "name": "release"
         },
         {
           "kind": "fn",
-          "line": 655,
+          "line": 656,
           "name": "attest"
         },
         {
           "kind": "struct",
-          "line": 676,
+          "line": 677,
           "name": "ReleasePolicy"
         },
         {
           "kind": "const",
-          "line": 687,
+          "line": 688,
           "name": "ADOPTION_MIN_ATTESTATIONS"
         },
         {
           "kind": "const",
-          "line": 690,
+          "line": 691,
           "name": "ADOPTION_MIN_TIMELOCK_MS"
         },
         {
           "kind": "impl",
-          "line": 692,
+          "line": 693,
           "name": "ReleasePolicy"
         },
         {
           "kind": "fn",
-          "line": 695,
+          "line": 696,
           "name": "validate_for_adoption"
         },
         {
           "kind": "struct",
-          "line": 707,
+          "line": 708,
           "name": "VerifiedRelease"
         },
         {
           "kind": "fn",
-          "line": 726,
+          "line": 727,
           "name": "verify_release_artifact_only"
         },
         {
           "kind": "fn",
-          "line": 817,
+          "line": 814,
           "name": "verify_governed_release"
         }
       ],
       "title": "mod collection;"
+    },
+    {
+      "bytes": 11056,
+      "group": "crate:mini-forge",
+      "headings": [],
+      "keywords": [
+        "link",
+        "object",
+        "first",
+        "project",
+        "release",
+        "links",
+        "objectid",
+        "rel",
+        "entry",
+        "option",
+        "target",
+        "read",
+        "relation",
+        "names",
+        "one",
+        "some",
+        "whether",
+        "commit",
+        "prev",
+        "rule",
+        "find",
+        "exactly",
+        "each",
+        "iter"
+      ],
+      "lines": 294,
+      "path": "crates/mini-forge/src/links.rs",
+      "sha256": "4b8a9ed20ea5c6fbfafe386f48461d3eb60e1cb06fa289fc4df2077efd65146a",
+      "symbols": [
+        {
+          "kind": "mod",
+          "line": 163,
+          "name": "tests"
+        },
+        {
+          "kind": "fn",
+          "line": 169,
+          "name": "signer"
+        },
+        {
+          "kind": "fn",
+          "line": 178,
+          "name": "target"
+        },
+        {
+          "kind": "fn",
+          "line": 188,
+          "name": "with_links"
+        },
+        {
+          "kind": "fn",
+          "line": 199,
+          "name": "old_first"
+        },
+        {
+          "kind": "fn",
+          "line": 205,
+          "name": "old_any"
+        },
+        {
+          "kind": "fn",
+          "line": 210,
+          "name": "accessors_match_the_expressions_they_replaced_over_every_link_shape"
+        },
+        {
+          "kind": "fn",
+          "line": 256,
+          "name": "exactly_one_rejects_absent_and_repeated_relations"
+        },
+        {
+          "kind": "fn",
+          "line": 273,
+          "name": "the_release_log_and_release_verification_differ_on_purpose"
+        },
+        {
+          "kind": "fn",
+          "line": 283,
+          "name": "the_semantics_table_has_no_duplicate_entries"
+        }
+      ],
+      "title": "use mini_objects::{Object, ObjectId};"
     },
     {
       "bytes": 12386,
@@ -56543,7 +56635,7 @@
       "title": "pub const FOUNDING_SEATS: u32 = 7;"
     },
     {
-      "bytes": 12279,
+      "bytes": 12173,
       "group": "crate:mini-forge",
       "headings": [],
       "keywords": [
@@ -56557,8 +56649,8 @@
         "vec",
         "len",
         "running",
-        "rel",
         "return",
+        "rel",
         "result",
         "err",
         "parts",
@@ -56572,110 +56664,110 @@
         "max_version_components",
         "tuf"
       ],
-      "lines": 306,
+      "lines": 301,
       "path": "crates/mini-forge/src/release.rs",
-      "sha256": "432c9b62762296ef896ee30253c62d9a393ad1e01ee2f7e503a3dad77092ec81",
+      "sha256": "f0799729bb3b3874cd28ad55a0340acfcb95aec6f2b1edfba24a730238e0f2f0",
       "symbols": [
         {
           "kind": "struct",
-          "line": 20,
+          "line": 21,
           "name": "Version"
         },
         {
           "kind": "const",
-          "line": 25,
+          "line": 26,
           "name": "MAX_VERSION_COMPONENTS"
         },
         {
           "kind": "impl",
-          "line": 27,
+          "line": 28,
           "name": "Version"
         },
         {
           "kind": "fn",
-          "line": 34,
+          "line": 35,
           "name": "parse"
         },
         {
           "kind": "fn",
-          "line": 62,
+          "line": 63,
           "name": "check_no_rollback"
         },
         {
           "kind": "fn",
-          "line": 79,
+          "line": 80,
           "name": "release_version"
         },
         {
           "kind": "fn",
-          "line": 96,
+          "line": 97,
           "name": "list_releases"
         },
         {
           "kind": "fn",
-          "line": 126,
+          "line": 124,
           "name": "list_releases_strict"
         },
         {
           "kind": "struct",
-          "line": 161,
+          "line": 156,
           "name": "Equivocation"
         },
         {
           "kind": "fn",
-          "line": 174,
+          "line": 169,
           "name": "detect_equivocation"
         },
         {
           "kind": "fn",
-          "line": 208,
+          "line": 203,
           "name": "detect_equivocation_strict"
         },
         {
           "kind": "mod",
-          "line": 239,
+          "line": 234,
           "name": "tests"
         },
         {
           "kind": "fn",
-          "line": 243,
+          "line": 238,
           "name": "versions_parse_and_compare_correctly"
         },
         {
           "kind": "fn",
-          "line": 254,
+          "line": 249,
           "name": "shorter_and_longer_versions_compare_by_zero_padding"
         },
         {
           "kind": "fn",
-          "line": 266,
+          "line": 261,
           "name": "malformed_version_strings_are_rejected"
         },
         {
           "kind": "fn",
-          "line": 277,
+          "line": 272,
           "name": "first_adoption_has_nothing_to_roll_back_from"
         },
         {
           "kind": "fn",
-          "line": 283,
+          "line": 278,
           "name": "a_downgrade_is_rejected"
         },
         {
           "kind": "fn",
-          "line": 293,
+          "line": 288,
           "name": "an_identical_version_is_rejected_as_a_non_upgrade"
         },
         {
           "kind": "fn",
-          "line": 300,
+          "line": 295,
           "name": "a_genuine_upgrade_is_accepted"
         }
       ],
-      "title": "use crate::{parse_release_payload, ForgeError, Result};"
+      "title": "use crate::links;"
     },
     {
-      "bytes": 47260,
+      "bytes": 48770,
       "group": "crate:mini-forge",
       "headings": [],
       "keywords": [
@@ -56688,305 +56780,315 @@
         "objects",
         "hashmap",
         "mini_objects",
-        "objecttype",
         "vec",
         "objectsource",
         "linking",
         "cow",
+        "objecttype",
         "named",
         "retrieval",
         "closure",
+        "links",
         "peer",
         "store",
         "const",
         "by_id",
         "incoming",
-        "clone",
-        "received"
+        "clone"
       ],
-      "lines": 1277,
+      "lines": 1312,
       "path": "crates/mini-forge/src/retrieval.rs",
-      "sha256": "2039d696f9c979599ba7aa43c4f709d7fa4918ef6eed5508f474cdab45e1a93e",
+      "sha256": "908cf91ca935a23f79baa6a07beab62e52967ea9d89d6bffab6b4fe518c1ff65",
       "symbols": [
         {
           "kind": "const",
-          "line": 31,
+          "line": 32,
           "name": "MAX_RELEASE_RETRIEVAL_OBJECTS"
         },
         {
           "kind": "fn",
-          "line": 39,
+          "line": 40,
           "name": "release_closure_from_objects"
         },
         {
           "kind": "trait",
-          "line": 62,
-          "name": "ObjectSource"
-        },
-        {
-          "kind": "fn",
           "line": 63,
-          "name": "object"
+          "name": "ObjectSource"
         },
         {
           "kind": "fn",
           "line": 64,
-          "name": "linking"
-        },
-        {
-          "kind": "impl",
-          "line": 67,
-          "name": "ObjectSource"
-        },
-        {
-          "kind": "fn",
-          "line": 68,
           "name": "object"
         },
         {
           "kind": "fn",
-          "line": 71,
+          "line": 65,
+          "name": "linking"
+        },
+        {
+          "kind": "impl",
+          "line": 68,
+          "name": "ObjectSource"
+        },
+        {
+          "kind": "fn",
+          "line": 69,
+          "name": "object"
+        },
+        {
+          "kind": "fn",
+          "line": 72,
           "name": "linking"
         },
         {
           "kind": "struct",
-          "line": 76,
+          "line": 77,
           "name": "Received"
         },
         {
           "kind": "impl",
-          "line": 81,
+          "line": 82,
           "name": "ObjectSource"
         },
         {
           "kind": "fn",
-          "line": 82,
+          "line": 83,
           "name": "object"
         },
         {
           "kind": "fn",
-          "line": 88,
+          "line": 89,
           "name": "linking"
         },
         {
           "kind": "enum",
-          "line": 95,
+          "line": 96,
           "name": "Kind"
         },
         {
           "kind": "impl",
-          "line": 102,
+          "line": 103,
           "name": "Kind"
         },
         {
           "kind": "fn",
-          "line": 103,
+          "line": 104,
           "name": "matches"
         },
         {
           "kind": "enum",
-          "line": 118,
+          "line": 119,
           "name": "Mode"
         },
         {
           "kind": "struct",
-          "line": 126,
+          "line": 127,
           "name": "Forward"
         },
         {
           "kind": "const",
-          "line": 132,
+          "line": 133,
           "name": "PROJECT"
         },
         {
           "kind": "const",
-          "line": 133,
+          "line": 134,
           "name": "PR"
         },
         {
           "kind": "const",
-          "line": 134,
+          "line": 135,
           "name": "CHAIN"
         },
         {
           "kind": "const",
-          "line": 135,
+          "line": 136,
           "name": "TREE"
         },
         {
           "kind": "fn",
-          "line": 137,
+          "line": 138,
           "name": "owner_is"
         },
         {
           "kind": "fn",
-          "line": 141,
+          "line": 142,
           "name": "one"
         },
         {
           "kind": "fn",
-          "line": 148,
+          "line": 149,
           "name": "first"
         },
         {
           "kind": "fn",
-          "line": 155,
+          "line": 156,
           "name": "many"
         },
         {
           "kind": "const",
-          "line": 165,
+          "line": 166,
           "name": "RELEASE_EDGES"
         },
         {
           "kind": "const",
-          "line": 172,
+          "line": 173,
           "name": "COMMIT_EDGES"
         },
         {
           "kind": "const",
-          "line": 174,
+          "line": 175,
           "name": "MANIFEST_EDGES"
         },
         {
           "kind": "const",
-          "line": 178,
+          "line": 179,
           "name": "TREE_DIR_KINDS"
         },
         {
           "kind": "const",
-          "line": 179,
+          "line": 180,
           "name": "TREE_FILE_KINDS"
         },
         {
           "kind": "const",
-          "line": 183,
+          "line": 184,
           "name": "PR_EDGES"
         },
         {
           "kind": "const",
-          "line": 192,
+          "line": 193,
           "name": "CHAIN_EDGES"
         },
         {
           "kind": "const",
-          "line": 195,
+          "line": 196,
           "name": "APPROVE_EDGES"
         },
         {
           "kind": "const",
-          "line": 198,
+          "line": 199,
           "name": "ATTEST_EDGES"
         },
         {
           "kind": "fn",
-          "line": 201,
+          "line": 202,
           "name": "forward_edges"
         },
         {
           "kind": "struct",
-          "line": 228,
+          "line": 229,
           "name": "Reverse"
         },
         {
           "kind": "const",
-          "line": 234,
+          "line": 235,
           "name": "REVERSE_EDGES"
         },
         {
           "kind": "fn",
-          "line": 280,
+          "line": 281,
           "name": "release_retrieval_ids"
         },
         {
           "kind": "fn",
-          "line": 287,
+          "line": 288,
           "name": "select_closure"
         },
         {
           "kind": "fn",
-          "line": 402,
+          "line": 400,
           "name": "in_project"
         },
         {
           "kind": "fn",
-          "line": 427,
+          "line": 417,
           "name": "enqueue"
         },
         {
           "kind": "mod",
-          "line": 445,
+          "line": 435,
           "name": "tests"
         },
         {
           "kind": "fn",
-          "line": 452,
+          "line": 442,
           "name": "identity"
         },
         {
           "kind": "fn",
-          "line": 466,
+          "line": 456,
           "name": "object"
         },
         {
           "kind": "fn",
-          "line": 480,
+          "line": 470,
           "name": "closure_includes_forward_and_verifier_reverse_edges_but_not_noise"
         },
         {
           "kind": "fn",
-          "line": 599,
+          "line": 589,
           "name": "approval_extra_reviewed_link_does_not_widen_closure"
         },
         {
           "kind": "fn",
-          "line": 642,
+          "line": 632,
           "name": "forward_targets_must_be_the_type_the_relation_means"
         },
         {
           "kind": "fn",
-          "line": 667,
+          "line": 657,
           "name": "reverse_candidates_are_admitted_by_type_but_their_forward_edges_stay_scoped"
         },
         {
           "kind": "fn",
-          "line": 744,
+          "line": 734,
           "name": "amendment_approvals_and_payload_tree_targets_are_in_the_closure"
         },
         {
           "kind": "fn",
-          "line": 818,
+          "line": 808,
           "name": "manifest_part_links_and_odd_relation_names_follow_the_verifier"
         },
         {
           "kind": "fn",
-          "line": 870,
+          "line": 860,
           "name": "closure_from_received_objects_matches_and_rejects_unrelated_extras"
         },
         {
           "kind": "fn",
-          "line": 903,
+          "line": 893,
           "name": "a_resolver_valid_chain_entry_with_a_repeated_project_link_is_offered"
         },
         {
           "kind": "fn",
-          "line": 946,
+          "line": 936,
           "name": "first_link_semantics_and_terminal_attestations_match_the_verifiers"
         },
         {
           "kind": "fn",
-          "line": 1036,
+          "line": 1026,
           "name": "verifier_unused_edges_and_non_resolver_chain_candidates_are_not_offered"
         },
         {
           "kind": "fn",
-          "line": 1140,
+          "line": 1130,
           "name": "ignored_prev_targets_and_malformed_candidates_do_not_widen_or_abort_retrieval"
         },
         {
           "kind": "fn",
-          "line": 1222,
+          "line": 1212,
           "name": "tree_entry_target_types_are_bound_to_the_directory_flag"
+        },
+        {
+          "kind": "fn",
+          "line": 1271,
+          "name": "selector_edge_modes_conform_to_the_verifiers_link_semantics"
+        },
+        {
+          "kind": "fn",
+          "line": 1304,
+          "name": "edge_mode_name"
         }
       ],
       "title": "use std::borrow::Cow;"
@@ -117909,7 +118011,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1633923,
+      "bytes": 1637081,
       "group": "docs",
       "headings": [
         {
@@ -118330,18 +118432,18 @@
         "batch",
         "design",
         "signed",
+        "one",
         "audit",
         "local",
-        "one",
+        "release",
         "roadmap",
         "closes",
         "own",
-        "decision",
-        "log"
+        "decision"
       ],
-      "lines": 26779,
+      "lines": 26796,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "16384a8fa425b7d66be7c5124faf5d195a8df40eda76baa8d1332570743ba489",
+      "sha256": "8333cd8685bb1a8fcdf4300dc8c2aa4f9fcf88c5023462477fd75554b35f364e",
       "symbols": [],
       "title": "Decision Log"
     },

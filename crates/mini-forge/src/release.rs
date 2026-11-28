@@ -8,6 +8,7 @@
 //! TUF's PKI role separation, per Directive 14: reuse the existing
 //! object/index machinery instead of inventing a parallel metadata format.
 
+use crate::links;
 use crate::{parse_release_payload, ForgeError, Result};
 use mini_objects::{Object, ObjectId, ObjectType};
 use mini_store::{Backend, Store};
@@ -101,10 +102,7 @@ pub fn list_releases<B: Backend>(
     let mut out = Vec::new();
     for id in store.by_type(&ObjectType::RELEASE)? {
         let rel = store.get(&id)?;
-        let claims_project = rel
-            .links
-            .iter()
-            .any(|l| l.rel == "project" && &l.target == project_id);
+        let claims_project = links::release::claims_project(&rel, project_id);
         if !claims_project {
             continue;
         }
@@ -131,10 +129,7 @@ pub fn list_releases_strict<B: Backend>(
     let mut out = Vec::new();
     for id in store.by_type(&ObjectType::RELEASE)? {
         let rel = store.get(&id)?;
-        let claims_project = rel
-            .links
-            .iter()
-            .any(|l| l.rel == "project" && &l.target == project_id);
+        let claims_project = links::release::claims_project(&rel, project_id);
         if !claims_project {
             continue;
         }
