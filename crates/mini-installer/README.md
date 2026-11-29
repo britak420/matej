@@ -104,7 +104,7 @@ durability claim. Process-restart tests do not establish power-loss safety.
 
 ## Tests
 
-`tests/installer.rs` — 13 adversarial/integration tests against real files
+`tests/installer.rs` — 16 adversarial/integration tests against real files
 on real disk (fresh temp directory per test), covering: the full happy
 path; a claimed digest that doesn't match the real assembled bytes
 (refused at staging); on-disk corruption of a staged artifact between
@@ -137,3 +137,17 @@ The additional staging tests cover a final-component symlink targeting unrelated
 user data and denied temporary-file creation while a complete artifact exists.
 The permission case must run as an unprivileged user. These tests do not simulate
 physical disk-full or power loss, and staging does not authorize activation.
+
+Before activation records approval or switches `current`, an existing rollback
+marker must be a readable regular file containing a valid release ID. Invalid
+contents, directories, and symlinks are rejected; the currently selected release,
+marker and event log remain unchanged. A missing marker is allowed. The tests
+also check that ordinary pointer-swap and directory-write failures preserve the
+prior active release and rollback slot.
+
+This validation does not fix failures arising after the pointer switch while
+saving the new rollback marker. Moving the marker write earlier alone would
+introduce a crash window that overwrites the older rollback slot before the
+pointer switches. A journaled transaction retaining both old and proposed state,
+with explicit recovery semantics and failure tests, remains required. The
+publication order is unchanged here; no full crash-recovery claim is made.

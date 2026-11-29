@@ -429,3 +429,127 @@ fn staging_failure_preserves_existing_complete_artifact() {
         .any(|event| event.kind == mini_installer::InstallEventKind::Staged));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn rollback_marker_failure_does_not_switch_the_active_release() {
+    for existing in [false, true] {
+        for kind in ["directory", "invalid", "symlink"] {
+            let dir = tempdir("marker-failure");
+            let installer = Installer::new(&dir).unwrap();
+            let mut store = Store::new(MemoryBackend::new());
+            if existing {
+                let old = a_verified_release(&mut store, 120, b"old binary", "0.9.0");
+                let staged = installer.stage(&store, &old, 10).unwrap();
+                let passed = installer.preflight(&staged, 20).unwrap();
+                let active = installer
+                    .activate(&passed, &OwnerApproval::new(old.id, 30))
+                    .unwrap();
+                installer.health_check(active, || true, 40).unwrap();
+            }
+            let release = a_verified_release(&mut store, 130, b"new binary", "1.0.0");
+            let staged = installer.stage(&store, &release, 100).unwrap();
+            let passed = installer.preflight(&staged, 200).unwrap();
+            let current = installer.current().unwrap();
+            let history = fs::read(dir.join("event_log.bin")).unwrap();
+            let marker = dir.join("previous");
+            let outside = dir.join("unrelated-data");
+            fs::write(&outside, release.id.as_str()).unwrap();
+            match kind {
+                "directory" => fs::create_dir(&marker).unwrap(),
+                "invalid" => fs::write(&marker, b"invalid release ID").unwrap(),
+                _ => std::os::unix::fs::symlink(&outside, &marker).unwrap(),
+            }
+            let result = installer.activate(&passed, &OwnerApproval::new(release.id.clone(), 300));
+            assert!(
+                matches!(result, Err(InstallerError::CorruptCurrentLink)),
+                "{result:?}"
+            );
+            assert_eq!(installer.current().unwrap(), current);
+            assert_eq!(fs::read(dir.join("event_log.bin")).unwrap(), history);
+            assert_eq!(fs::read_to_string(&outside).unwrap(), release.id.as_str());
+            match kind {
+                "directory" => assert!(marker.is_dir()),
+                "invalid" => assert_eq!(fs::read(&marker).unwrap(), b"invalid release ID"),
+                _ => assert_eq!(fs::read_link(&marker).unwrap(), outside),
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pointer_swap_failure_preserves_the_prior_rollback_marker() {
+    for old_count in [0, 1, 2] {
+        let dir = tempdir("pointer-failure");
+        let installer = Installer::new(&dir).unwrap();
+        let mut store = Store::new(MemoryBackend::new());
+        for index in 0..old_count {
+            let release = a_verified_release(
+                &mut store,
+                140 + index,
+                b"old binary",
+                &format!("0.{index}.0"),
+            );
+            let staged = installer.stage(&store, &release, 10).unwrap();
+            let passed = installer.preflight(&staged, 20).unwrap();
+            let active = installer
+                .activate(&passed, &OwnerApproval::new(release.id, 30))
+                .unwrap();
+            installer.health_check(active, || true, 40).unwrap();
+        }
+        let release = a_verified_release(&mut store, 150, b"new binary", "1.0.0");
+        let staged = installer.stage(&store, &release, 100).unwrap();
+        let passed = installer.preflight(&staged, 200).unwrap();
+        let current = installer.current().unwrap();
+        let marker = fs::read(dir.join("previous")).ok();
+        fs::create_dir(dir.join(format!("current.tmp.{}", std::process::id()))).unwrap();
+        let result = installer.activate(&passed, &OwnerApproval::new(release.id, 300));
+        assert!(result.is_err());
+        assert_eq!(installer.current().unwrap(), current);
+        assert_eq!(fs::read(dir.join("previous")).ok(), marker);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn activation_directory_write_failure_preserves_current_and_existing_marker() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir("marker-write-denied");
+    let installer = Installer::new(&dir).unwrap();
+    let mut store = Store::new(MemoryBackend::new());
+    for index in 0..2 {
+        let release = a_verified_release(
+            &mut store,
+            160 + index,
+            b"old binary",
+            &format!("0.{index}.0"),
+        );
+        let staged = installer.stage(&store, &release, 10).unwrap();
+        let passed = installer.preflight(&staged, 20).unwrap();
+        let active = installer
+            .activate(&passed, &OwnerApproval::new(release.id, 30))
+            .unwrap();
+        installer.health_check(active, || true, 40).unwrap();
+    }
+    let release = a_verified_release(&mut store, 170, b"new binary", "1.0.0");
+    let staged = installer.stage(&store, &release, 100).unwrap();
+    let passed = installer.preflight(&staged, 200).unwrap();
+    let current = installer.current().unwrap();
+    let marker = fs::read(dir.join("previous")).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(dir.join("permission-probe"), b"").is_ok() {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        eprintln!("rollback-marker permission fault requires an unprivileged user");
+        return;
+    }
+    let result = installer.activate(&passed, &OwnerApproval::new(release.id, 300));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    assert_eq!(installer.current().unwrap(), current);
+    assert_eq!(fs::read(dir.join("previous")).unwrap(), marker);
+    fs::remove_dir_all(dir).unwrap();
+}

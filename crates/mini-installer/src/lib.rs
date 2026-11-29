@@ -595,6 +595,19 @@ impl Installer {
             None => None,
         };
 
+        // Reject invalid existing rollback state before recording approval or
+        // switching current. In particular, never write through a marker symlink.
+        let marker = self.previous_marker();
+        match fs::symlink_metadata(&marker) {
+            Ok(metadata) if metadata.is_file() => {
+                let raw = fs::read_to_string(&marker)?;
+                ObjectId::parse(raw.trim()).map_err(|_| InstallerError::CorruptCurrentLink)?;
+            }
+            Ok(_) => return Err(InstallerError::CorruptCurrentLink),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+
         self.append_event(
             InstallEventKind::OwnerApproved,
             passed.release_id.clone(),
