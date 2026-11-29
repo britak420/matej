@@ -4,7 +4,7 @@
   "canonical_main": "857b35c9648b37477366572940bf4f0298c39aa4",
   "publication": "Local unsigned commits on michals-main only; no push, PR, review message, release or deployment.",
   "ownership_verification": "All eleven T09/T10 primary crate directories named in the objective exist in the workspace. Current .github/CODEOWNERS routes them to @mininet-labs without per-team ownership, and no approved T09/T10 team mapping was located; use the human lead's assignment as task scope, not repository owner authority. No separate T10 lead is recorded.",
-  "authority_boundary": "The canonical checkpoint required by AGENTS.md's trust-before-load gate was not independently supplied. Work here is limited to the user-directed local development environment, read-only external triage, and uncommitted test patch; no authority-dependent governance changes or remote writes were made.",
+  "authority_boundary": "Canonical trust-before-load was not independently established at session launch. Work is limited to user-authorized local engineering and unsigned commits on michals-main, plus read-only external triage. No authority-dependent governance changes or remote writes were made.",
   "requirements": [
     {
       "requirement": "Windows byte-exact governance validation",
@@ -13,7 +13,8 @@
       "gap": "not committed or integrated; stale operating-state warning remains",
       "dependency_owner": "T09 and human integration lead",
       "next_action": "review local diff for integration",
-      "release_impact": "developer workflow reliability only"
+      "release_impact": "developer workflow reliability only",
+      "historical_evidence": true
     },
     {
       "requirement": "Native migration, bounded serving and reviewed signing",
@@ -22,7 +23,8 @@
       "gap": "The local checkout-directory and service-lock changes have not had human review or been applied to PR #373. Other active findings remain, including service peer capacity, cumulative storage quotas, import idempotence/history streaming, proposal-listing cost, and inventory transmitted-window/resumption contract. The latter and durable quota semantics need T03/T06 coordination before shared contracts change.",
       "dependency_owner": "T09 with T03/T06 for transport/storage interfaces",
       "next_action": "Route the local tested patches for review/integration. Continue reproducing unaddressed T09 findings that need no shared contract change; keep inventory cursor and durable quota semantics pending T03/T06 review.",
-      "release_impact": "branch implementation is not merged, target acceptance or Forge canonicality"
+      "release_impact": "branch implementation is not merged, target acceptance or Forge canonicality",
+      "historical_evidence": true
     },
     {
       "requirement": "Accurate diagnostics catalogue for Resident stack",
@@ -31,7 +33,8 @@
       "gap": "The tested classification patch remains uncommitted and unpublished; upstream PR head still fails CI. The failure only records diagnostic coverage status and does not implement new mini-resident runtime diagnostics.",
       "dependency_owner": "T10 diagnostics and Resident stack contributor",
       "next_action": "Have the human lead integrate the existing worktree patch into PR #378, then run the exact PR CI and confirm the remaining Windows packaging job completes on that updated head.",
-      "release_impact": "records diagnostic gap honestly; does not add runtime coverage"
+      "release_impact": "records diagnostic gap honestly; does not add runtime coverage",
+      "historical_evidence": true
     },
     {
       "requirement": "Complete Beta contribution journey including policy/rewards",
@@ -40,7 +43,8 @@
       "gap": "Issue 338 full contribution journey, authorized dispositions, grant policy/value verification, outage itinerary, one-way Forge/GoLive transition, independent post-test artifact, and required human review remain unverified. The local finding reader and JSON contract correction still need review and PR integration.",
       "dependency_owner": "T09 with T05/T04",
       "next_action": "Route the exact-head tested reader/JSON patch to the PR author for integration; continue verifying the remaining issue 338 acceptance gates and T05/T04 policy dependencies.",
-      "release_impact": "coordination objects alone do not close contribution gate"
+      "release_impact": "coordination objects alone do not close contribution gate",
+      "historical_evidence": true
     },
     {
       "requirement": "T10 release packaging in the isolated Cargo environment",
@@ -49,7 +53,8 @@
       "gap": "Host simulation only. This does not validate a Windows target binary, real Windows shell/registry/shortcut behavior, code signing, real hardware, or a production release.",
       "dependency_owner": "T10 and human integration lead",
       "next_action": "Run the supported Windows-target CI and real Windows install/rollback drill; review the local script diff for integration.",
-      "release_impact": "Improves isolated developer/release workflow. Does not establish production readiness or a release gate."
+      "release_impact": "Improves isolated developer/release workflow. Does not establish production readiness or a release gate.",
+      "historical_evidence": true
     },
     {
       "requirement": "Refuse invalid or unreadable staged node state before restore publication",
@@ -58,7 +63,8 @@
       "gap": "No physical disk/power-loss, Windows, deployment or independent review evidence.",
       "dependency_owner": "T10 release/recovery; T06 durability review (handoff not sent)",
       "next_action": "Obtain T10/T06 review before integration; next inspect remaining release/install failure paths.",
-      "release_impact": "Preserves old state when validation cannot enumerate and flush a staged tree; no authority-policy or state-format change."
+      "release_impact": "Preserves old state when validation cannot enumerate and flush a staged tree; no authority-policy or state-format change.",
+      "historical_evidence": true
     },
     {
       "requirement": "Activate only bytes matching the recorded preflight after the owner approval wait",
@@ -86,6 +92,15 @@
       "dependency_owner": "T10 installer, T06 durability primitive; external review not performed",
       "next_action": "Review exact patch and address transaction ordering/recovery before claiming crash-safe installation.",
       "release_impact": "Unix staging no longer truncates the existing artifact directly or follows its final symlink; explicit activation approval remains separate."
+    },
+    {
+      "requirement": "Reject invalid existing rollback metadata before changing the selected release",
+      "implementation": "8881f5dc34a58b70c288d484b23cc27734e157c8 on michals-main; marker must be a readable regular file with a parseable ObjectId, or absent",
+      "evidence": "Original directory-marker regression returned an error after selecting the new release. Final validation rejects directories, malformed IDs and symlinks for first install and upgrade while preserving current pointer, marker/target data and event log. All 33 integration tests passed on Linux uid 1000, including pointer-swap and directory-permission failure preservation cases. Pinned Rust 1.95.0 locked offline build, rustfmt and Clippy all targets with warnings denied passed.",
+      "gap": "Does not solve errors after pointer publication while writing a new marker. Earlier-write reordering was not retained: without a journal it moves the crash window and can overwrite the older rollback slot. No crash-atomic transaction, concurrent-writer or power-loss guarantee.",
+      "dependency_owner": "T10 installer; T09 CLI recovery consumer; T06 durability contract review not sent",
+      "next_action": "Design a journal retaining old and proposed state, distinguish metadata recovery from activation authority, and test every mutation boundary before changing publication order.",
+      "release_impact": "Closes the reproduced invalid-metadata failure without introducing a new marker/pointer ordering."
     }
   ],
   "current_review_handoffs": [
@@ -150,17 +165,18 @@
     "status": "implemented and tested locally; not published, independently reviewed or release-authorized",
     "change": "atomic_replace only cleans up a temporary file it successfully created; preserves existing recovery data on name collision",
     "evidence": "Rust 1.95.0 direct rustc on Linux in pinned Docker image: collision regression failed before fix (pre-existing file deleted), passed after fix; all 3 library unit tests passed. No Cargo workspace, dependant, Windows or physical-device validation claimed. Cargo test --locked -p mini-durable -p mini-store passed in pinned Rust 1.95.0 Linux container using host CA bundle (certificate verification enabled). git diff --check passed.",
-    "next_action": "Harden installer-root creation and activation/rollback pointer transaction with deterministic failure recovery; refresh active upstream work first. No push or PR.",
+    "next_action": "Compare required merged Forge/Beta work against michals-main and plan integration without switching branches. Journaled installer activation recovery remains open.",
     "goal_source": "goal-source.txt contains full PDF extraction",
-    "historical_record_warning": "Earlier records below are historical. PRs 371,373,377,378 now confirmed merged; open PR 433 handles retrieval/Beta and does not touch mini-durable.",
+    "historical_record_warning": "Entries marked historical_evidence are the original handoff, not current acceptance. PRs 371,373,377,378 and now 433 are merged upstream; their content is not necessarily integrated into michals-main.",
     "remaining_gates": "Full T09/T10 acceptance, independent reviews, target validation, canonical checkpoint and release approvals remain unfulfilled.",
-    "source_commit": "8d956c0ee90981adac7e64dda0e5aa5b861300f7",
+    "source_commit": "8881f5dc34a58b70c288d484b23cc27734e157c8",
     "signing": "Signed commit was attempted and failed because no usable signing setup exists. CONTRIBUTING asks for signatures but no commit.gpgsign or signing key is configured; user authorized local commits and routine decisions. Checkpoints are explicitly unsigned, with no signing configuration or control disabled.",
     "commits": {
       "temporary_collision": "d5fa162271fb2d26180a1742037c7e7c0b1aae78",
       "restore_validation": "781f0578f2d6bac4f667eecc52c7afae0b557d14",
       "installer_integrity_and_log_flush": "2f7324fd9f65930d4ebaa8fd65cc85d9f67ba738",
-      "unix_atomic_artifact_staging": "8d956c0ee90981adac7e64dda0e5aa5b861300f7"
+      "unix_atomic_artifact_staging": "8d956c0ee90981adac7e64dda0e5aa5b861300f7",
+      "rollback_metadata_validation": "8881f5dc34a58b70c288d484b23cc27734e157c8"
     }
   },
   "source_digests": {
@@ -168,9 +184,9 @@
     "crates/mini-durable/tests/temp_collision.rs": "aa735a952e0ecdfcc9935f96d8aaaf9777c71fec3f756c1274f7df023527641d",
     "deploy/backup/state_archive.py": "4eb32b2395bef7e977e27f81c28127d675d29b2c6eab2de45688c08d17e6422c",
     "deploy/backup/test_state_archive.py": "52a747335cb486426df5c4da41623c9c61a81553fe6f1a5bd64f1a4c477caeab",
-    "crates/mini-installer/src/lib.rs": "d4cb9a042a1cec5a02be77922675fd1c249b49303241f01634c98a52697bef02",
-    "crates/mini-installer/tests/installer.rs": "312c32f51e4e5a2807930cbe23294b86e9a1df788c29340eeeeced4abeea95ba",
-    "crates/mini-installer/README.md": "02a77165b617320c9b1b2f1c1a4ed02ee52ca5d8ce496419fc3e8a61b69369f9",
+    "crates/mini-installer/src/lib.rs": "242f894bee6c66935113543824f096cea544d2114ac5c76755fdd951d23f05de",
+    "crates/mini-installer/tests/installer.rs": "222e9750b81717eb31e52d4909b338686e618762c3da732cd31db5eae7398090",
+    "crates/mini-installer/README.md": "1ee4d90a52a3fad5b77ea505383ba071aecc80fcec9a8f4117fcc2ddcf81db2b",
     "crates/mini-installer/src/event_log.rs": "5f2e7d79fa2a9ac34ee7ef5d48edb1baa43b413301f6874309ef2f08b5e49488",
     "crates/mini-installer/tests/event_log.rs": "567215d7dcb43a7fc88bf3bff8a7fb4c5d3253ce95f04f36990fce1f9fb7c773",
     "Cargo.lock": "6243dc494843f428f889a93758c594cb073b1c652e22d27b99a765c69ac3946e",
@@ -181,9 +197,19 @@
     "host_test_uid": 1000,
     "dependency_policy": "Cargo.lock unchanged; --locked, --offline after verified-TLS download using host CA bundle",
     "installer_test_binaries": {
-      "event_log-8e3fa96d0a0db671": "57afed05c78b14e7f61cec77d6c2c7fe16bc5c745bc81066da9960b136b24516",
-      "installer-55358400f7dba974": "b740a0ec972dfe7d6727cd3226e37bf6623a921cf7aa185bdb4ca05dbfa318df",
-      "cross_process_reconstruction-85e33e065eebfd61": "b5a05c9f85150ffacf38c2fb22ebfbb99617de0aecb94efe2a8cd27f7f1eed74"
+      "event_log-8e3fa96d0a0db671": "c073aa95f2fe426070c676f6a3ad059adfb4358748b11eeccb63e0eb5c3e94f4",
+      "installer-55358400f7dba974": "51cbb18aef53997d805f3a271dce02dfcb7f462ed2377677ed094199e8bc701f",
+      "cross_process_reconstruction-85e33e065eebfd61": "e3a29d82cc494588f45a57864fc7f02745ad3c3b97e290a8512437c8ab2ae045"
     }
+  },
+  "upstream_snapshot": {
+    "main": "717acae41a1f95c0c24d2b9296aeba456bc5edcc",
+    "pr_433": "confirmed merged at head 4a55798c02c0cc7a3b81084c848fcb4e3e1d0360",
+    "open_pr": {
+      "number": 437,
+      "head": "56decf494ed0f5ff6a6e4aaa5fb4ea92709aaeec",
+      "scope": "Forge link handling; changed-file list has no mini-installer files"
+    },
+    "push_check": "git push --dry-run origin HEAD:refs/heads/michals-main succeeded when HEAD was 3439ec2e; no push was performed. Real server hooks remain untested."
   }
 }
