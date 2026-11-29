@@ -69,6 +69,26 @@ impl VouchGraph {
             .insert(verdict.a_root.clone());
     }
 
+    /// Record a verified vouch only if neither side would exceed `max_degree`
+    /// distinct vouches. Returns whether the edge is now present. Capping
+    /// degree raises the cost of a farm pumping one root with many cheap
+    /// vouches and bounds how much trust any one root can fan out. Re-adding
+    /// an existing edge is idempotent and always allowed.
+    pub fn add_verdict_capped(&mut self, verdict: &VouchVerdict, max_degree: usize) -> bool {
+        let exists = self
+            .edges
+            .get(&verdict.a_root)
+            .is_some_and(|n| n.contains(&verdict.b_root));
+        if !exists
+            && (self.degree(&verdict.a_root) >= max_degree
+                || self.degree(&verdict.b_root) >= max_degree)
+        {
+            return false;
+        }
+        self.add_verdict(verdict);
+        true
+    }
+
     /// How many distinct identity roots have vouched for `node`.
     pub fn degree(&self, node: &Did) -> usize {
         self.edges.get(node).map(HashSet::len).unwrap_or(0)
@@ -87,6 +107,74 @@ impl VouchGraph {
     /// Total distinct identity roots in the graph.
     pub fn node_count(&self) -> usize {
         self.edges.len()
+    }
+}
+
+/// Turn raw trust mass into a 0..=100 vouching strength per node.
+///
+/// Raw mass is proportional to how many vouches a node holds, which would
+/// shut honest newcomers out; dividing by the bare degree instead would make
+/// a fake identity with a single vouch from a colluder look perfect. The
+/// middle path: divide by `max(degree, min_degree)`, so a newcomer with a few
+/// vouches earns proportional strength while an attacker needs about
+/// `min_degree` vouches *per fake identity* to look established. The reference
+/// (what 100 means) is the `reference_percentile`-th value of that quantity
+/// over reached nodes of degree at least `min_degree`, so a flood of
+/// low-trust fake nodes cannot drag the reference down.
+pub fn vouch_strengths(
+    graph: &VouchGraph,
+    trust: &HashMap<Did, u64>,
+    min_degree: u32,
+    reference_percentile: u32,
+) -> HashMap<Did, u8> {
+    let d0 = u64::from(min_degree.max(1));
+    let per = |node: &Did, mass: u64| mass / (graph.degree(node) as u64).max(d0);
+    let mut established: Vec<u64> = trust
+        .iter()
+        .filter(|(n, m)| **m > 0 && graph.degree(n) as u64 >= d0)
+        .map(|(n, m)| per(n, *m))
+        .collect();
+    established.sort_unstable();
+    let reference = if established.is_empty() {
+        1
+    } else {
+        let idx = (established.len() - 1) * reference_percentile.min(100) as usize / 100;
+        established[idx].max(1)
+    };
+    trust
+        .iter()
+        .map(|(n, m)| (n.clone(), (per(n, *m) * 100 / reference).min(100) as u8))
+        .collect()
+}
+
+/// Per-epoch cap on how many new vouches one identity root may form, so a
+/// farm cannot mint a dense web of vouches quickly. Pure bookkeeping; the
+/// caller picks the cap from the stage in force and the epoch from consensus.
+#[derive(Debug, Default)]
+pub struct VouchQuota {
+    used: HashMap<(Did, u64), u32>,
+}
+
+impl VouchQuota {
+    /// An empty quota ledger.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Spend one vouch for `root` in `epoch` if under `cap`; both parties of a
+    /// vouch should be charged (call once per side). Returns whether allowed.
+    pub fn try_spend(&mut self, root: &Did, epoch: u64, cap: u32) -> bool {
+        let used = self.used.entry((root.clone(), epoch)).or_insert(0);
+        if *used >= cap {
+            return false;
+        }
+        *used += 1;
+        true
+    }
+
+    /// Drop bookkeeping for epochs before `epoch`.
+    pub fn forget_before(&mut self, epoch: u64) {
+        self.used.retain(|(_, e), _| *e >= epoch);
     }
 }
 
@@ -155,6 +243,33 @@ mod tests {
             b_root: b.clone(),
             at_ms: 0,
         }
+    }
+
+    #[test]
+    fn vouch_quota_is_per_root_per_epoch() {
+        let (a, b) = (did(1), did(2));
+        let mut q = VouchQuota::new();
+        assert!(q.try_spend(&a, 5, 2));
+        assert!(q.try_spend(&a, 5, 2));
+        assert!(!q.try_spend(&a, 5, 2));
+        assert!(q.try_spend(&b, 5, 2));
+        assert!(q.try_spend(&a, 6, 2));
+        q.forget_before(6);
+        assert!(q.try_spend(&a, 5, 2));
+    }
+
+    #[test]
+    fn degree_cap_blocks_new_edges_but_allows_idempotent_readds() {
+        let hub = did(1);
+        let (a, b, c) = (did(2), did(3), did(4));
+        let mut graph = VouchGraph::new();
+        assert!(graph.add_verdict_capped(&verdict(&hub, &a), 2));
+        assert!(graph.add_verdict_capped(&verdict(&hub, &b), 2));
+        assert!(!graph.add_verdict_capped(&verdict(&hub, &c), 2));
+        assert_eq!(graph.degree(&hub), 2);
+        assert_eq!(graph.degree(&c), 0);
+        assert!(graph.add_verdict_capped(&verdict(&a, &hub), 2));
+        assert_eq!(graph.degree(&hub), 2);
     }
 
     #[test]

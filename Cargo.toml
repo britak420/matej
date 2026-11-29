@@ -6,14 +6,22 @@
 
 [workspace]
 resolver = "2"
+exclude = ["vendor/askama_derive"]
 members = [
     "crates/mini-durable",
+    "crates/mini-resident",
+    "crates/mini-seed",
     "crates/mini-crypto",
     "crates/did-mini",
     "crates/mini-witness-service",
     "crates/mini-bearer",
     "crates/mini-presence",
     "crates/mini-reward",
+    "crates/mini-beta",
+    "crates/mini-beta-grants",
+    "crates/mini-chain-observer",
+    "crates/mini-bootstrap-state",
+    "crates/mini-beta-exec",
     "crates/mini-keystone",
     "crates/mini-ffi",
     "crates/mini-objects",
@@ -141,3 +149,8 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.openh264]
 opt-level = 3
+
+# UniFFI 0.32 pins Askama 0.16. This source patch replaces the abandoned
+# basic-toml parser without changing the mobile binding generator API.
+[patch.crates-io]
+askama_derive = { path = "vendor/askama_derive" }

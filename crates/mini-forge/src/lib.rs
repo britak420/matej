@@ -46,13 +46,24 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+mod collection;
+pub use collection::{source_dependencies, SourceNodeKind};
 mod coordination;
 mod git_export;
 mod git_import;
 mod governance;
 mod oracle;
 mod release;
-pub use coordination::*;
+pub use coordination::{
+    campaign_snapshot, create_campaign, create_disposition, create_finding, create_task_brief,
+    create_technical_review, create_work_claim, create_working_group_charter, list_task_briefs,
+    list_technical_reviews, list_work_claims, list_working_group_charters, read_task_brief,
+    read_technical_review, read_work_claim, read_working_group_charter, suggest_tasks,
+    task_snapshot, Campaign, Disposition, Finding, FindingDisposition, ReviewDisposition,
+    ReviewKind, TaskBrief, TaskSnapshot, TechnicalReview, WorkClaim, WorkingGroupCharter,
+    WorkingGroupLifecycle, CAMPAIGN_TYPE, DISPOSITION_TYPE, FINDING_TYPE, TASK_BRIEF_TYPE,
+    TECHNICAL_REVIEW_TYPE, WORKING_GROUP_CHARTER_TYPE, WORK_CLAIM_TYPE,
+};
 mod retrieval;
 pub use git_export::{export_commit_chain, GitObject, GitObjectKind, MAX_EXPORT_COMMITS};
 pub use git_import::{
@@ -60,12 +71,14 @@ pub use git_import::{
     GitImportProvenance, ImportedCommit, GIT_IMPORT_PROVENANCE_TYPE, MAX_IMPORT_COMMITS,
 };
 pub use governance::*;
-pub use oracle::{author_assurance, IdentityOracle, KelDirectory};
+pub use oracle::{author_assurance, EligibleOnly, IdentityOracle, KelDirectory};
 pub use release::{
     check_no_rollback, detect_equivocation, detect_equivocation_strict, list_releases,
     list_releases_strict, release_version, Equivocation, Version, MAX_VERSION_COMPONENTS,
 };
-pub use retrieval::{release_retrieval_ids, MAX_RELEASE_RETRIEVAL_OBJECTS};
+pub use retrieval::{
+    release_closure_from_objects, release_retrieval_ids, MAX_RELEASE_RETRIEVAL_OBJECTS,
+};
 
 use crate::oracle::author_verified;
 use did_mini::{Controller, Did};
@@ -76,6 +89,9 @@ use mini_store::{Backend, Store, StoreError};
 /// File blob object type (≤ envelope payload cap; larger files use media
 /// manifests in a later batch).
 pub const FILE_TYPE: &str = "mini/fblob";
+/// File bytes with the portable Git executable bit set. Older readers must
+/// upgrade before accepting trees that contain this additive blob type.
+pub const EXECUTABLE_FILE_TYPE: &str = "mini/fblob-exec-v1";
 /// Tree object type.
 pub const TREE_TYPE: &str = "mini/tree";
 /// Build attestation object type.
@@ -132,6 +148,9 @@ pub enum ForgeError {
     /// The candidate release's version is not strictly greater than the
     /// currently running release's version (`release::check_no_rollback`).
     RollbackRejected,
+    /// A listing exceeded its total inspection work cap and failed closed
+    /// rather than doing unbounded work (see `ListingLimits`).
+    ListingBudgetExceeded,
     /// Store failure.
     Store(StoreError),
     /// Object build failure.
@@ -168,6 +187,10 @@ impl core::fmt::Display for ForgeError {
                     "candidate version is not an upgrade over the running version"
                 )
             }
+            ForgeError::ListingBudgetExceeded => write!(
+                f,
+                "listing exceeded its total inspection work cap; request a smaller page"
+            ),
             ForgeError::Store(e) => write!(f, "store: {e}"),
             ForgeError::Object(e) => write!(f, "object: {e}"),
             ForgeError::Media(e) => write!(f, "media: {e}"),
@@ -195,6 +218,21 @@ impl From<did_mini::IdentityError> for ForgeError {
     fn from(e: did_mini::IdentityError) -> Self {
         ForgeError::Identity(e)
     }
+}
+
+/// Maximum bytes in one source-tree path segment. Nodes predating this
+/// extension must be upgraded to read trees containing names over 64 bytes.
+pub const MAX_FILENAME_BYTES: usize = 255;
+
+/// A safe source-tree filename, preserving the forge's restricted ASCII
+/// alphabet and excluding separators and traversal components.
+pub fn file_name_is_well_formed(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_FILENAME_BYTES
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        && s != "."
+        && s != ".."
 }
 
 pub(crate) fn valid_name(s: &str) -> bool {
@@ -231,6 +269,20 @@ pub fn put_file<B: Backend>(
     Ok(obj.id().clone())
 }
 
+/// Store file bytes while preserving the portable executable bit.
+pub fn put_executable_file<B: Backend>(
+    store: &mut Store<B>,
+    human: &Did,
+    device: &Controller,
+    bytes: &[u8],
+) -> Result<ObjectId> {
+    let obj = ObjectBuilder::new(ObjectType::Custom(EXECUTABLE_FILE_TYPE.to_string()))
+        .payload(Payload::Public(bytes.to_vec()))
+        .sign(human, device)?;
+    store.insert(&obj)?;
+    Ok(obj.id().clone())
+}
+
 /// Store a tree of entries; returns its id. Entries are canonically sorted by
 /// name, so the same content always yields the same tree id.
 pub fn put_tree<B: Backend>(
@@ -254,7 +306,7 @@ pub fn put_tree<B: Backend>(
     payload.extend_from_slice(&(sorted.len() as u32).to_be_bytes());
     let mut builder = ObjectBuilder::new(ObjectType::Custom(TREE_TYPE.to_string()));
     for e in &sorted {
-        if !valid_name(&e.name) {
+        if !file_name_is_well_formed(&e.name) {
             return Err(ForgeError::BadName);
         }
         payload.push(u8::from(e.is_dir));
@@ -299,7 +351,7 @@ fn read_tree(obj: &Object) -> Result<Vec<TreeEntry>> {
         };
         off += 1;
         let name = take_str(b, &mut off).ok_or(ForgeError::BadObject)?;
-        if !valid_name(&name) {
+        if !file_name_is_well_formed(&name) {
             return Err(ForgeError::BadObject);
         }
         // Canonical order: strictly ascending names (also rules out duplicates
@@ -393,6 +445,19 @@ pub fn checkout<B: Backend>(
     store: &Store<B>,
     commit_id: &ObjectId,
 ) -> Result<Vec<(String, Vec<u8>)>> {
+    Ok(checkout_with_modes(store, commit_id)?
+        .into_iter()
+        .map(|(path, bytes, _)| (path, bytes))
+        .collect())
+}
+
+/// Materialize source paths, bytes, and portable executable flags. Callers
+/// writing a working tree should use this API to preserve executable scripts.
+#[allow(clippy::type_complexity)]
+pub fn checkout_with_modes<B: Backend>(
+    store: &Store<B>,
+    commit_id: &ObjectId,
+) -> Result<Vec<(String, Vec<u8>, bool)>> {
     let c = store.get(commit_id)?;
     let tree = validated_commit_tree(&c)?;
     let mut out = Vec::new();
@@ -437,6 +502,26 @@ fn commit_is_well_formed<B: Backend>(store: &Store<B>, commit: &Object) -> bool 
     commit.object_type == ObjectType::COMMIT && checkout(store, commit.id()).is_ok()
 }
 
+/// Like [`commit_is_well_formed`], but also reports the content bytes the
+/// validation consumed (even when it fails part-way), so a caller can charge a
+/// cumulative work budget. Returns `(well_formed, bytes_consumed)`.
+fn commit_validation_cost<B: Backend>(store: &Store<B>, commit: &Object) -> (bool, usize) {
+    if commit.object_type != ObjectType::COMMIT {
+        return (false, 0);
+    }
+    let Ok(tree) = validated_commit_tree(commit) else {
+        return (false, 0);
+    };
+    let mut out = Vec::new();
+    let mut budget = Budget {
+        files: MAX_CHECKOUT_FILES,
+        bytes: MAX_CHECKOUT_BYTES,
+        seen: Vec::new(),
+    };
+    let ok = walk(store, &tree, "", 0, &mut out, &mut budget).is_ok();
+    (ok, MAX_CHECKOUT_BYTES - budget.bytes)
+}
+
 /// Work budget for a single checkout (guards fan-out and cycles).
 struct Budget {
     files: usize,
@@ -449,7 +534,7 @@ fn walk<B: Backend>(
     tree_id: &ObjectId,
     prefix: &str,
     depth: usize,
-    out: &mut Vec<(String, Vec<u8>)>,
+    out: &mut Vec<(String, Vec<u8>, bool)>,
     budget: &mut Budget,
 ) -> Result<()> {
     if depth > MAX_TREE_DEPTH {
@@ -473,7 +558,9 @@ fn walk<B: Backend>(
             walk(store, &e.target, &path, depth + 1, out, budget)?;
         } else {
             let blob = store.get(&e.target)?;
-            if blob.object_type != ObjectType::Custom(FILE_TYPE.to_string()) {
+            let executable =
+                blob.object_type == ObjectType::Custom(EXECUTABLE_FILE_TYPE.to_string());
+            if !executable && blob.object_type != ObjectType::Custom(FILE_TYPE.to_string()) {
                 return Err(ForgeError::BadObject);
             }
             match &blob.payload {
@@ -483,7 +570,7 @@ fn walk<B: Backend>(
                     }
                     budget.files -= 1;
                     budget.bytes -= b.len();
-                    out.push((path, b.clone()));
+                    out.push((path, b.clone(), executable));
                 }
                 Payload::Encrypted(_) => return Err(ForgeError::BadObject),
             }

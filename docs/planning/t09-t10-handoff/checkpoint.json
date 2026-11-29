@@ -2,9 +2,9 @@
   "observed_on": "2026-10-22",
   "human_lead": "current requesting user",
   "canonical_main": "857b35c9648b37477366572940bf4f0298c39aa4",
-  "publication": "Local unsigned commits on michals-main only; no push, PR, review message, release or deployment.",
+  "publication": "Progress through 3be0df270b8422e98242318bbfe5cc31d76a5259 pushed and verified at origin/michals-main. Resolved integration candidate follows on michals-main only; no PR, release or deployment.",
   "ownership_verification": "All eleven T09/T10 primary crate directories named in the objective exist in the workspace. Current .github/CODEOWNERS routes them to @mininet-labs without per-team ownership, and no approved T09/T10 team mapping was located; use the human lead's assignment as task scope, not repository owner authority. No separate T10 lead is recorded.",
-  "authority_boundary": "Canonical trust-before-load was not independently established at session launch. Work is limited to user-authorized local engineering and unsigned commits on michals-main, plus read-only external triage. No authority-dependent governance changes or remote writes were made.",
+  "authority_boundary": "Canonical trust-before-load was not independently established at session launch. Engineering, branch integration, commits and push to michals-main are explicitly user-authorized. No protocol authority, canonicalization, release or governance activation is claimed.",
   "requirements": [
     {
       "requirement": "Windows byte-exact governance validation",
@@ -159,17 +159,17 @@
     "unique_human_governance": "not established"
   },
   "current_session": {
-    "date": "2026-11-27",
+    "date": "2026-11-29",
     "branch": "michals-main",
     "base": "655eb2abd35993fe4dc0a9c02bbfce9ac15c058d",
-    "status": "implemented and tested locally; not published, independently reviewed or release-authorized",
-    "change": "atomic_replace only cleans up a temporary file it successfully created; preserves existing recovery data on name collision",
-    "evidence": "Rust 1.95.0 direct rustc on Linux in pinned Docker image: collision regression failed before fix (pre-existing file deleted), passed after fix; all 3 library unit tests passed. No Cargo workspace, dependant, Windows or physical-device validation claimed. Cargo test --locked -p mini-durable -p mini-store passed in pinned Rust 1.95.0 Linux container using host CA bundle (certificate verification enabled). git diff --check passed.",
-    "next_action": "Compare required merged Forge/Beta work against michals-main and plan integration without switching branches. Journaled installer activation recovery remains open.",
+    "status": "Conflict resolved and targeted Linux tests passed on integration candidate; independent review, full workspace and target validation remain outstanding.",
+    "change": "Integrate upstream 717acae41a1f95c0c24d2b9296aeba456bc5edcc into michals-main, preserving task changes. Resolve sole mini-durable conflict by opening the exclusive temporary file before the cleanup closure while retaining upstream space checks, staging APIs and Windows write-through moves.",
+    "evidence": "Pinned Rust 1.95.0 cargo test --locked -p mini-durable -p mini-installer -p mini-store --no-run passed. All 112 unit/integration tests from those freshly built binaries passed on Linux uid 1000 (11 durable, 33 installer, 68 store), including collision and permission faults. rustfmt --edition 2021 --check crates/mini-durable/src/lib.rs and cargo clippy --locked -p mini-durable -p mini-installer -p mini-store --all-targets -- -D warnings passed. No unresolved index entries. Conflict-file diff check passed; full staged diff check reports pre-existing upstream documentation whitespace, retained unchanged.",
+    "next_action": "Continue T09/T10 integration verification from the merged branch; journaled installer activation recovery and full release gates remain open.",
     "goal_source": "goal-source.txt contains full PDF extraction",
-    "historical_record_warning": "Entries marked historical_evidence are the original handoff, not current acceptance. PRs 371,373,377,378 and now 433 are merged upstream; their content is not necessarily integrated into michals-main.",
+    "historical_record_warning": "Entries marked historical_evidence are the original handoff, not current acceptance. Prior tests apply only to their recorded revisions. This merge brings upstream Forge/Beta changes but targeted tests do not certify the whole workspace.",
     "remaining_gates": "Full T09/T10 acceptance, independent reviews, target validation, canonical checkpoint and release approvals remain unfulfilled.",
-    "source_commit": "8881f5dc34a58b70c288d484b23cc27734e157c8",
+    "source_commit": "Integration tree recorded below; resulting merge commit contains this checkpoint.",
     "signing": "Signed commit was attempted and failed because no usable signing setup exists. CONTRIBUTING asks for signatures but no commit.gpgsign or signing key is configured; user authorized local commits and routine decisions. Checkpoints are explicitly unsigned, with no signing configuration or control disabled.",
     "commits": {
       "temporary_collision": "d5fa162271fb2d26180a1742037c7e7c0b1aae78",
@@ -180,7 +180,7 @@
     }
   },
   "source_digests": {
-    "crates/mini-durable/src/lib.rs": "a1e94bd3ca183dfa46b58d7a309589f7ad6bc6c2833da99ec3edbf6ebe4a0e82",
+    "crates/mini-durable/src/lib.rs": "83c99407fcd25d0b47b93f619a1ba83be84983a7090f66f04426c696cbacb2d6",
     "crates/mini-durable/tests/temp_collision.rs": "aa735a952e0ecdfcc9935f96d8aaaf9777c71fec3f756c1274f7df023527641d",
     "deploy/backup/state_archive.py": "4eb32b2395bef7e977e27f81c28127d675d29b2c6eab2de45688c08d17e6422c",
     "deploy/backup/test_state_archive.py": "52a747335cb486426df5c4da41623c9c61a81553fe6f1a5bd64f1a4c477caeab",
@@ -189,17 +189,17 @@
     "crates/mini-installer/README.md": "1ee4d90a52a3fad5b77ea505383ba071aecc80fcec9a8f4117fcc2ddcf81db2b",
     "crates/mini-installer/src/event_log.rs": "5f2e7d79fa2a9ac34ee7ef5d48edb1baa43b413301f6874309ef2f08b5e49488",
     "crates/mini-installer/tests/event_log.rs": "567215d7dcb43a7fc88bf3bff8a7fb4c5d3253ce95f04f36990fce1f9fb7c773",
-    "Cargo.lock": "6243dc494843f428f889a93758c594cb073b1c652e22d27b99a765c69ac3946e",
+    "Cargo.lock": "75dab44de82f86f0a0ae4f71f8a2f6458ec75d8b3d43241ff1c9e5f93c110e05",
     "crates/mini-installer/Cargo.toml": "743b00b636d87bcecc478aefd0d43b0e497ae11d63693cf8db4af1aca7de5c43"
   },
   "validation_environment": {
     "image": "rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1",
     "host_test_uid": 1000,
-    "dependency_policy": "Cargo.lock unchanged; --locked, --offline after verified-TLS download using host CA bundle",
+    "dependency_policy": "Merged lockfile retained; --locked builds with verified TLS and host CA bundle.",
     "installer_test_binaries": {
-      "event_log-8e3fa96d0a0db671": "c073aa95f2fe426070c676f6a3ad059adfb4358748b11eeccb63e0eb5c3e94f4",
-      "installer-55358400f7dba974": "51cbb18aef53997d805f3a271dce02dfcb7f462ed2377677ed094199e8bc701f",
-      "cross_process_reconstruction-85e33e065eebfd61": "e3a29d82cc494588f45a57864fc7f02745ad3c3b97e290a8512437c8ab2ae045"
+      "event_log-c7376691c75b9409": "30eb8f1c70439ac947b33d40d0120b4efdeb7f1f59af47bf175ce9b0922f1654",
+      "installer-278b8cf27d1425b1": "6d71615048d0195fe9f0fe3a233368cf7c28013f7b557fd49301ac783e851177",
+      "cross_process_reconstruction-640e0c1efcb9980b": "d354afbce0b493d84569e5fdc569d3b60fa7730207a1aa70dd561eccad83661f"
     }
   },
   "upstream_snapshot": {
@@ -210,6 +210,16 @@
       "head": "56decf494ed0f5ff6a6e4aaa5fb4ea92709aaeec",
       "scope": "Forge link handling; changed-file list has no mini-installer files"
     },
-    "push_check": "git push --dry-run origin HEAD:refs/heads/michals-main succeeded when HEAD was 3439ec2e; no push was performed. Real server hooks remain untested."
+    "push_check": "Actual push of 3be0df270b8422e98242318bbfe5cc31d76a5259 to origin/michals-main succeeded and remote SHA was verified before conflict resolution."
+  },
+  "merge_validation": {
+    "parents": [
+      "3be0df270b8422e98242318bbfe5cc31d76a5259",
+      "717acae41a1f95c0c24d2b9296aeba456bc5edcc"
+    ],
+    "code_index_tree_before_checkpoint_update": "9d3f1fc306037f42eeec28f482362f676034313c",
+    "scope": "Linux conflict resolution and directly affected durability, installer and storage crates only; no Windows execution, full workspace suite, independent review or release claim.",
+    "tests_passed": 112,
+    "log_sha256": "a23929559ec8cc9c91eb43c3cd032c6cdf0b78853528ac931eb6e8f024d2e683"
   }
 }

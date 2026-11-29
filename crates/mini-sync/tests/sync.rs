@@ -366,3 +366,80 @@ fn orphan_root_carrier_is_absorbed_but_not_indexed() {
         IngestOutcome::AcceptedCarrier
     );
 }
+
+#[test]
+fn paged_sync_reconciles_more_than_one_id_frame() {
+    let (mut server_store, mut server_cache, _root, _device) = seeded(10, 4097);
+    let mut client_store = Store::new(MemoryBackend::new());
+    let mut client_cache = KelCache::new();
+    let (mut client_bearer, mut server_bearer) = pair();
+    let (mut client_channel, mut server_channel) = channels(&mut client_bearer, &mut server_bearer);
+    let server = thread::spawn(move || {
+        let report = mini_sync::sync_bidirectional_paged(
+            &mut server_bearer,
+            &mut server_channel,
+            &mut server_store,
+            &mut server_cache,
+            SyncRole::Responder,
+        )
+        .unwrap();
+        (server_store, report)
+    });
+    let report = mini_sync::sync_bidirectional_paged(
+        &mut client_bearer,
+        &mut client_channel,
+        &mut client_store,
+        &mut client_cache,
+        SyncRole::Initiator,
+    )
+    .unwrap();
+    let (server_store, server_report) = server.join().unwrap();
+    assert_eq!(report.accepted, 4097);
+    assert_eq!(report.carriers, 2);
+    assert_eq!(server_report.received, 0);
+    let mut client_ids = client_store.all_ids().unwrap();
+    let mut server_ids = server_store.all_ids().unwrap();
+    client_ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    server_ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(client_ids, server_ids);
+}
+
+#[test]
+fn evicted_cache_is_not_downloaded_again_until_its_marker_lapses() {
+    // B first pulls everything, then evicts two of A's posts from its cache.
+    let (a_store, a_cache, ..) = seeded(30, 5);
+    let (b_store, b_cache, ra0, a_store, _a_cache, _) = {
+        let (a_store, a_cache, _, b_store, b_cache, _rb) = run_sync(
+            a_store,
+            a_cache,
+            Store::new(MemoryBackend::new()),
+            KelCache::new(),
+        );
+        (b_store, b_cache, 0, a_store, a_cache, 0)
+    };
+    let _ = ra0;
+    let mut b_store = b_store;
+    let a_posts = a_store.by_type(&ObjectType::POST).unwrap();
+    let evict = vec![a_posts[0].clone(), a_posts[1].clone()];
+    b_store.evict_cached(&evict, 10_000).unwrap();
+    assert_eq!(b_store.by_type(&ObjectType::POST).unwrap().len(), 3);
+
+    // A new sync with the same peer must not pull the evicted objects back.
+    let a_cache2 = {
+        let mut c = KelCache::new();
+        c.hydrate_from_store(&a_store).unwrap();
+        c
+    };
+    let (_a, _, _ra, b_store, _, rb) = run_sync(a_store, a_cache2, b_store, b_cache);
+    assert_eq!(rb.accepted, 0, "evicted objects must not be re-downloaded");
+    assert_eq!(b_store.by_type(&ObjectType::POST).unwrap().len(), 3);
+
+    // Once the marker lapses they are wanted (and pulled) again.
+    let mut b_store = b_store;
+    assert_eq!(
+        b_store
+            .prune_eviction_markers(10_000 + 1_000, 1_000, 10)
+            .unwrap(),
+        2
+    );
+}

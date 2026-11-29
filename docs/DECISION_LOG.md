@@ -24213,6 +24213,397 @@ items (D-0517/D-0518's own follow-up lists) are untouched.
 
 **Supersedes / superseded by:** none.
 
+### D-0540 — Gate #72: fix `bp_range_v2`'s generator basis (self-found defect in D-0518); `mini_value::mlsag_v3`/`stealth_v3`; `mini_private_payment::claim_v3`/`memo_v3` — `PrivatePaymentV3` groundwork  ·  *Shipped, additive, not wired into consensus*
+
+**Date:** 2026-09-12 · **Refs:** the full Gate #72 external cryptography
+audit report the founder supplied verbatim this session (`docs/audits/
+source-reports-2026-09-12/Mininet_External_Audit_01_Gate_72_
+Cryptography_FINAL.txt`), Sections 5.1/5.4/6/7/8/9/10; `crates/mini-value/
+src/{bp_range_v2,mlsag_v3,stealth_v3}.rs`; `crates/mini-private-payment/
+src/{claim_v3,memo_v3}.rs`.
+
+**Decision:** two things happened in this batch, and the first is not
+optional to report separately just because it was found while doing the
+second.
+
+**Part A — a real defect in D-0518's `bp_range_v2`, found and fixed before
+building on it.** `bp_range_v2::generators()` used `bulletproofs::
+PedersenGens::default()`, whose documented value-axis generator `B` is
+literally `curve25519_dalek`'s Ristretto basepoint — the exact same point
+`mini_value::curve::basepoint()` uses everywhere else in this crate as the
+signing generator (one-time keys, stealth addresses, the MLSAG ownership
+column). The audit's own Section 8.1 requires `H_v != signing base point
+G` precisely because sharing a generator between a commitment's value axis
+and the key/signature layer breaks the independence a Pedersen
+commitment's hiding property depends on — the identical reasoning
+`bp_generators.rs`'s pre-existing docs already give for keeping *its*
+generators independent of `basepoint()`. D-0518 composed the vendored
+proving/verifying algorithm correctly but inherited a basis the audit
+itself forbids, unexamined. Fixed with two new domain-hashed generators
+(`H2G("mininet/value/pedersen/blinding-generator/v3")`/`H2G("mininet/
+value/pedersen/value-generator/v3")`, Section 8.1's own exact strings),
+supplied to the vendored crate's `PedersenGens` directly — the
+`bulletproofs` crate documents "pluggable bases" for exactly this reason,
+and `BulletproofGens::new` derives its own per-bit generators from a fixed
+internal label independent of whatever `PedersenGens` accompanies it, so
+nothing else about the proof system's soundness changes. `bp_range_v2` was
+never wired into any consensus path (D-0518's own stated status), so this
+had zero live blast radius — but it would have poisoned everything built
+on it, which is exactly what this batch does next.
+
+**Part B — `PrivatePaymentV3` groundwork**, additive over the
+now-corrected basis, following the audit's Sections 6/7/9/10 as closely as
+the exact byte layout given permits:
+
+- `mini_value::mlsag_v3` — the same two-column MLSAG relation as
+  `mini_value::mlsag`, over `bp_range_v2`'s basis instead of
+  `bp_generators`'s, and over the audit's exact Section 7 challenge
+  construction: every challenge link now binds `suite_id`, `network_id`,
+  the claim's own `signing_digest`, the input's index, and the full ring
+  statement (every member's key and commitment), not just an opaque
+  `message` blob — closing F72-03 for this scheme specifically. The
+  key-image base point is likewise domain- and network-separated (Section
+  7.1), unlike the original scheme's bare hash. Ring size is fixed at
+  exactly 16 (Section 7.2) — no caller-selectable size.
+- `mini_value::stealth_v3` — the same CryptoNote-style derivation as
+  `mini_value::stealth_impl`, over Section 6's exact domain-separated
+  offset hash (`suite_id || network_id || A || B || R || shared`) instead
+  of an undomained one, with the specified resample-on-degenerate-output
+  retry loop.
+- `mini_private_payment::memo_v3` — the same sealed-memo construction as
+  `mini_private_payment::memo`, over Section 10.1/10.2's exact 256-byte
+  plaintext layout (adds an explicit version byte) and HKDF/AEAD context
+  (salt bound to the network, info and AAD bound to the memo-context
+  digest, output index, and every public output field).
+- `mini_private_payment::claim_v3` — the `PrivatePaymentV3` wire format
+  (Section 9: fixed header/magic/suite id, no `valid_until_ms`/
+  `last_known_chain`, no caller-selected ring size or decoy entropy, a
+  signed `fee_policy_id` instead of an arbitrary fee bid) and the
+  three-digest scheme (Section 10.3): `memo_context_digest` (before any
+  memo exists), `signing_digest` (adds sealed memos, excludes MLSAG
+  signatures — what each input's signature actually authorizes), and
+  `claim_id` (the complete signed transaction). `claim_id` existing
+  separately from `signing_digest` closes F72-07: `mini_private_payment::
+  claim`'s V2 has only two digests, so a cache/mempool/block keyed by its
+  `transcript_digest` cannot distinguish two differently-signed encodings
+  of the same unsigned transaction — which matters once full claim bytes,
+  not a derived nullifier list, become canonical block data (Section 11,
+  still unimplemented — see Required follow-up).
+
+**Constitutional impact:** none beyond D-0036/D-0037/D-0047/D-0507-D-0519's
+existing status for these two crates — no dependency-edge change, no
+weakened invariant. Nothing here is reachable from any consensus-checked
+or currently-shipping payment path; `mini-private-payment::claim`(V2),
+`mini-bounty`, and `mini-shielded-verify` are untouched and re-verified
+unaffected.
+
+**Implementation status:** shipped. New tests: `mini_value::bp_range_v2`
+gained 2 (generator independence from the signing base point, and a
+`proof_encoding_is_exactly_672_bytes` check backing the new
+`RANGE_PROOF_V2_BYTES` constant rather than trusting the arithmetic that
+derives it) — 15 total, up from 13; `mini_value::mlsag_v3` 12 new tests
+(valid spend, wrong ring size, wrong secret/opening, altered pseudo-
+commitment/signing-digest/network/input-index, same-secret-same-key-image
+across independent signings, distinct keys produce distinct key images,
+identity key image rejected, key image domain/network separation from
+V1); `mini_value::stealth_v3` 7 new tests (shared-secret agreement,
+stranger rejection, spend-scalar opening, unlinkability across payments,
+network-domain-separation rejection, malformed/identity key rejection);
+`mini_private_payment::memo_v3` 8 new tests (open/seal round trip,
+stranger rejection, output-index/network AAD-binding rejection, fixed
+ciphertext size regardless of purpose length, oversized-purpose
+rejection, tamper rejection, wire round trip); `mini_private_payment::
+claim_v3` 9 new tests (balanced build+verify, memo open recovers the
+spendable opening, stranger cannot recover/open, encode/decode round trip
+preserving `claim_id`, tampered pseudo-commitment and range proof both
+correctly rejected — the former by the balance check, matching V2's own
+documented check ordering — wrong network rejected, unbalanced request
+refused at build time, and a real two-input same-output double-spend
+correctly caught by the repeated-key-image check with both individual
+MLSAGs and the balance sum otherwise valid). Full workspace `cargo fmt
+--all`, `cargo clippy --all-targets --all-features --workspace -- -D
+warnings`, and `cargo test --workspace --all-features` are clean except
+the same pre-existing, sandbox-only `wasm32`-target-missing failures every
+entry since D-0071 already records. `mini-value` 146/146,
+`mini-private-payment` 47/47 (lib) plus all existing integration suites
+unchanged, `mini-bounty` 21/21, `mini-shielded-verify` unaffected.
+
+**Failure point:** this closes F72-03 (transcript framing), part of F72-11
+(no caller ring size/decoy entropy — decoy *distribution calibration*,
+F72-10, remains untouched), F72-12 (no wall-clock validity fields), and
+lays the wire-format/digest groundwork F72-05/06/07/08/09 need — it does
+not itself close any of those five, all of which require the Section 11
+consensus integration (canonical claim bytes replacing derived nullifier
+facts, removing the transparent `PaymentClaim` path and the duplicate
+bounty ring signature) this entry deliberately does not attempt. F72-13's
+fee mechanism is a placeholder (`quote_fee_micro`): deterministic and
+self-consistent between builder and verifier, not a calibrated economic
+function — real fee derivation depends on a policy registry that does not
+exist yet, the same "depends on real chain state this crate stays
+decoupled from" reasoning `mini_settlement::claim_v2`'s
+`MAX_VALIDITY_HEIGHT_SPAN` (D-0519) already used for an analogous gap.
+
+**Required follow-up:** the remaining Gate #72 items are, in the project's
+own working order: canonical claim bytes in consensus + derived key
+images (Section 11, F72-05/06/08/09 — requires `mini-shielded-verify`/
+`mini-execution` integration, deliberately not attempted in this batch
+given its consensus-breaking blast radius); removing the transparent
+`PaymentClaim` path and the duplicate bounty ring signature (same Section,
+same reason); the calibrated OSPEAD log-GB2 decoy distribution (F72-10,
+independent of the above); and a real fee-policy registry to replace
+`quote_fee_micro`'s placeholder. None of these were blocked on missing
+source material this time — the full audit text was available throughout
+this batch — the remaining scope is genuinely large, consensus-facing
+engineering, not a documentation gap.
+
+**Supersedes / superseded by:** none. Corrects (does not supersede, since
+no consensus-facing behavior existed to have been wrong about) D-0518's
+`bp_range_v2` generator choice.
+
+### D-0541 — Gate #72: F72-10 calibrated decoy distribution — `mini_private_payment::decoy::OSPEAD_AGE_WEIGHTS`/`select_ring_indices_v3`, wired into `claim_v3::build_v3`  ·  *Shipped, one interpretive judgment call disclosed*
+
+**Date:** 2026-09-12 · **Refs:** the same Gate #72 external audit report as
+D-0517–D-0540 (`docs/audits/source-reports-2026-09-12/
+Mininet_External_Audit_01_Gate_72_Cryptography_FINAL.txt`), finding F72-10,
+Section 5.4; `crates/mini-private-payment/src/decoy.rs`;
+`crates/mini-private-payment/src/claim_v3.rs`.
+
+**Decision:** replace the ad-hoc `AGE_WEIGHTS` recency table with a real
+calibrated model for `PrivatePaymentV3` decoy selection, following the
+audit's exact specification as far as it goes, and disclosing where it
+does not.
+
+F72-10 specifies the decoy age distribution as a log-GB2 (generalized beta
+of the second kind) model with four exact parameters: `scale (b) = 20.62`,
+`shape1 (a) = 4.462`, `shape2 (p) = 0.5553`, `shape3 (q) = 7.957`, whose
+CDF is `F(x; a, b, p, q) = I_z(p, q)` (the regularized incomplete beta
+function) at `z = w / (1 + w)`, `w = (x / b)^a`. That part is unambiguous
+and was computed exactly, via the standard Lentz continued-fraction
+`betacf`/`betai` method (no library dependency, no floating point at
+runtime — see below).
+
+What the audit does not state is the unit of `x`. This codebase's existing
+age buckets are already logarithmic (`AGE_WEIGHTS`: bucket `i` spans ages
+`[2^i - 1, 2^(i+1) - 1)`), which makes "log-GB2" ambiguous between `x` =
+raw age (fit in log-space internally, evaluated here on the raw value) and
+`x` = `log2(age)` directly (the bucket exponent itself). Evaluated the
+first way, the given parameters saturate the CDF almost immediately
+(`F(100) ≈ 1.0`) — a degenerate, all-mass-on-bucket-0 distribution,
+inconsistent with a "long tail that never vanishes" model and therefore
+ruled out empirically rather than assumed. Evaluated the second way, the
+same parameters produce a smooth, non-degenerate distribution whose
+support lines up almost exactly with the existing 16-bucket structure.
+Adopted the second reading on that basis. This is a judgment call this
+codebase is making, not a value read out of the audit, and it is recorded
+as such in `OSPEAD_AGE_WEIGHTS`'s own doc comment so it is not mistaken
+for an unambiguous transcription later — the same "state plainly what is
+inferred vs. given" discipline `bp_range_v2`'s and `claim_v3`'s comments
+already use for their own open questions.
+
+The frozen integer table itself: `raw[i] = round(1_000_000 * (F(i+1) -
+F(i)))` for `i = 0..=14`, and `raw[15] = round(1_000_000 * (1 - F(15)))`
+so the sixteenth bucket absorbs all remaining tail mass rather than
+truncating it. Runtime sampling stays pure-integer counter-mode hashing
+exactly like V1's `Draw`/`draw_age_offset` (`AGE_WEIGHTS`'s own "no
+floating point anywhere" rule, Directive 14's simplicity-is-security
+preference for the smaller mechanism applying equally here) — the beta
+function only ever runs offline, at derivation time, to produce the frozen
+table checked into source.
+
+Implementation, mirroring V1's shape rather than parameterizing it (same
+reasoning as `mlsag_v3` needing its own module instead of a runtime flag
+on `mlsag`: a shared code path risks a V1 caller silently picking up V3's
+table under an unrelated future change):
+
+- `OSPEAD_AGE_WEIGHTS: [u32; 16]` — the frozen table, summing to exactly
+  `1_000_000` (a probability mass function scaled by 1e6, gcd 1).
+- `DECOY_DOMAIN_V3 = b"mininet/private-payment/decoy-seed/v3"` — the
+  audit's own Section 5.4 exact domain string, so a V1/V3 transcript
+  collision under identical entropy can never reproduce one scheme's ring
+  under the other's table (`Draw` generalized to take a domain parameter,
+  `Draw::with_domain`, rather than hard-coding `DECOY_DOMAIN`).
+- `draw_age_offset_v3`/`select_ring_indices_v3`/`select_ring_v3` — V3
+  counterparts of the existing V1 functions, same bucket-then-uniform-
+  within-bucket construction, same canonical-sort-by-key-bytes and
+  bounded-attempts-then-uniform-fallback behavior.
+- `claim_v3::build_v3` now calls `select_ring_indices_v3` instead of V1's
+  `select_ring_indices` — this is the first (and, per D-0540's Required
+  follow-up, previously last-remaining-untouched) piece of F72-10 actually
+  wired into the `PrivatePaymentV3` path.
+
+**Constitutional impact:** none — no dependency-edge change, no weakened
+invariant. `mini-private-payment::decoy`'s existing `select_ring`/
+`select_ring_indices`/`AGE_WEIGHTS` (the V1/V2 path) are untouched and
+re-verified unaffected; only `claim_v3::build_v3`, itself still unreachable
+from any consensus-checked path per D-0540, changes behavior.
+
+**Implementation status:** shipped. `mini_private_payment::decoy` gained 7
+new tests (frozen-table check on `OSPEAD_AGE_WEIGHTS`, real-output-always-
+included, determinism, distinct-entropy produces distinct rings, canonical/
+dedup, V1-and-V3-domains-never-collide-under-identical-entropy, long-tail-
+still-reachable) — 18 total in that module, up from 11. Full workspace
+`cargo fmt --all`, `cargo clippy --all-targets --all-features --workspace
+-- -D warnings`, and `cargo test --workspace --all-features` are clean
+except the same pre-existing, sandbox-only `wasm32`-target-missing
+failures every entry since D-0071 already records. `mini-private-payment`
+54/54 (lib, up from 36) plus all existing integration suites unchanged.
+
+**Failure point:** closes F72-10 for `PrivatePaymentV3`'s own decoy
+selection. Does not touch V1/V2's `AGE_WEIGHTS` (that table remains the
+documented "legible starting shape, not a fitted distribution" it always
+was — no live traffic exists to justify migrating it, and D-0540 already
+established the V1/V2 and V3 paths as deliberately separate). The
+unit-of-`x` interpretation above is an inference, not a certainty; if a
+follow-up from the same audit team clarifies units, this table is a
+version bump (V4) and a new decision entry, never a silent tuning commit.
+
+**Required follow-up:** the remaining Gate #72 items are unchanged from
+D-0540's list minus this one: canonical claim bytes in consensus + derived
+key images and removing the transparent `PaymentClaim`/duplicate bounty
+ring path (Section 11, F72-05/06/08/09, deliberately not attempted here
+given consensus-breaking blast radius), and a real fee-policy registry to
+replace `quote_fee_micro`'s placeholder (F72-13).
+
+**Supersedes / superseded by:** none.
+
+### D-0542 — Gate #96: adopt the external legal review's genesis-launch constraints as engineering direction; defer the BTC/XMR/XRP-for-MINI contribution mechanism and XRPL/XMR genesis liquidity framing (D-0073 amended, gate NOT closed — pending qualified counsel signature)  ·  *Adopted as engineering direction; legal gate remains open*
+
+**Date:** 2026-09-12 · **Refs:** roadmap #96 (closed `not_planned` 2026-07-10,
+before this review existed — founder should revisit that closure), #47
+(the correct current tracking issue for the treasury-contribution/bridge
+mechanism; #23 is unrelated and was a stale cross-reference this entry
+also fixes), `docs/gates/legal-review-brief.md`, `docs/audits/
+source-reports-2026-09-12/Mininet_External_Legal_Review_03_Gate_96_FINAL.txt`
+(findings L96-001 through L96-034, W96-01 through W96-10), D-0073, D-0008,
+Directive 16 / P1 (voice/value wall), Directive 2 / P3 (no owner, no admin
+key).
+
+**Decision:** a full external legal/regulatory review answering
+`docs/gates/legal-review-brief.md`'s open questions was received
+2026-09-11, written as a "counsel-of-record adoption draft" — a finished
+opinion a qualified lawyer can review, amend, and sign, rather than a
+request for a new open-ended research cycle. Its own final section is an
+attestation block (counsel name, bar, jurisdiction, signature, date) that
+is **blank** in the delivered document. Per this project's honesty-over-
+polish rule, that means **Gate #96 is not closed** by this entry, and this
+entry does not claim otherwise — no AI-drafted or founder-read document
+constitutes licensed legal advice or satisfies "engage counsel" from the
+original gate brief.
+
+What this entry does do: adopt the review's engineering-actionable
+conclusions as launch-architecture direction now, on the same reasoning
+D-0513/D-0514 already used for adopting external design-report
+architecture on engineering merit before formal process completed —
+because every one of these conclusions only *narrows* what genesis is
+allowed to do, never widens it, so adopting them early costs nothing and
+adopting them late would mean shipping the wrong thing first. Specifically,
+effective immediately for any genesis/production launch configuration:
+
+- **No external-asset-for-MINI issuance at genesis** (L96-001): the
+  SPEC-07 "verified BTC/XMR deposit → mint MINI at a governed rate"
+  mechanism (D-0073's "Mechanism D," `mini_treasury::rate`/`receipt`) is
+  deferred and production-unreachable. It may remain in source only as
+  dev/test-only, non-production-exposed code, clearly labeled superseded
+  for launch (L96-031) — already true today, since nothing wires
+  `mini_treasury::receipt`/`rate` into any minting or consensus path (see
+  `docs/STATUS.md`); this entry makes that a deliberate constraint going
+  forward, not an incidental gap.
+- **No token sale of any kind, ever, at genesis** (L96-002/003): genesis
+  MINI reaches users only through equal human-share vesting and protocol-
+  native compensation for real network work — both already Mininet's
+  existing constitutional design, not new mechanisms invented here.
+- **No peg, redemption promise, or "backing" framing** for MINI against
+  USD/EUR/BTC/XMR/XRP or any basket (L96-006), and no marketing/price-
+  promotion language — "day-one price," "strengthens/lifts holdings,"
+  "instant liquidity," "buy/acquire extra MINI," return/ROI language,
+  "investment opportunity" (L96-007, W96-01–W96-04).
+- **The XRPL and Monero bridges are optional, post-genesis edge
+  conveniences, never a genesis dependency or liquidity promise**
+  (L96-011): no project-run exchange/broker/onramp/offramp, no official
+  exchange-listing solicitation, no "instant liquidity from day one."
+  Direct XMR contribution/custody is not a genesis service (L96-010).
+- **Mandatory user risk disclosure** or equivalent at any real-value
+  release: MINI is experimental, not equity/debt/a claim on a treasury, no
+  promised price/redemption/yield/liquidity, may lose all value, transfers
+  may be irreversible, no administrator can recover keys or reverse a
+  transfer (L96-029).
+- **No false "legal safe harbor" claims** — no "not a security," "not
+  money transmission," "MiCA exempt everywhere," or "no one can regulate
+  this" (L96-030). Legal classification remains jurisdiction/fact
+  specific; the approved framing is that the protocol is designed to be
+  decentralized, functional and non-custodial, and no project entity
+  offers MINI for sale at genesis.
+- **KYC/sanctions/admin-seizure capability never enters the protocol
+  core** (L96-015, L96-034) — this was already a frozen invariant (P3);
+  the review independently confirms adopting its recommendations requires
+  no invariant change, only removing marketing/mechanism claims that
+  exceeded what the constitution actually allows.
+
+Two documentation corrections the review itself flagged (finding G):
+`docs/gates/legal-review-brief.md` cross-referenced roadmap issue #23 as
+"the contribution mechanism" — #23 is actually the unrelated, already-
+closed "[Phase 3.2] Bootstrap protocol over real transport" issue. The
+correct, still-open tracking issue is #47 ("Treasury contribution,
+XRPL/XMR bridge-liquidity, and reserve-allocation audit"), already named
+correctly in D-0073. Both stale references in the brief are corrected by
+this entry.
+
+**Constitutional impact:** none — no `docs/INVARIANTS.md` row changes, no
+frozen-invariant weakening. The review's own §19 constitutional-alignment
+pass reaches the same conclusion: the voice/value wall (P1) and no-owner/
+no-admin-key rule (P3) are already satisfied by the existing architecture;
+what changes is genesis *mechanism availability and public communication*,
+not any constitutional guarantee. This entry amends D-0073's status (the
+design remains valid engineering thinking for a possible future, non-
+genesis reopening of its contribution mechanism) without weakening
+anything D-0073 established about the voice/value wall applying to that
+layer.
+
+**Implementation status:** documentation and one code-comment update only
+in this batch — `WHITEPAPER.md` §4 (removed "kept structurally separate...
+per D-0073" framing that implied a live genesis mechanism; added the
+no-liquidity-promise disclaimer), `docs/gates/legal-review-brief.md`
+(status header, corrected issue references), `docs/design/
+treasury-economic-model.md` and `docs/gates/economic-simulation-spec.md`
+(genesis-deferral notices), `docs/STATUS.md` (D-0073 status line), and
+`crates/mini-treasury/src/receipt.rs` (doc-comment noting the legal status
+of a module that was already unreachable from production). No code
+behavior changes: `mini_treasury::rate`/`receipt` were never wired into
+any minting or consensus path, so "deferred at genesis" was already this
+crate's actual behavior — this entry makes it a documented, deliberate
+constraint rather than an artifact of incompleteness. Full repo-wide grep
+for the review's specific banned marketing phrases ("day-one price,"
+"XRPL twin," "strengthens"/"lifts... holdings," "instant liquidity") found
+no other occurrences outside the audit source material itself and this
+now-corrected set of files.
+
+**Failure point:** this is a founder-level engineering-conformance
+adoption, not a legal opinion — it cannot itself satisfy "engage counsel"
+from the original gate brief, and roadmap issue #96 should not be treated
+as resolved by this entry. If a real, qualified lawyer's review reaches a
+different conclusion on any point, that review controls and this entry
+gets a superseding decision. Roadmap issue #96 was closed `not_planned` in
+July, before this review existed; that closure is now stale and the
+founder should decide whether to reopen it or track follow-up elsewhere.
+The numeric parameters in `docs/design/treasury-economic-model.md`
+(reserve split, spread, ceilings) remain founder-set starting values,
+unvalidated by simulation or an external mechanism-design specialist,
+exactly as D-0073 already stated — this entry does not change that.
+
+**Required follow-up:** founder engages qualified counsel to review, amend
+if necessary, and sign the delivered report (or commission an independent
+equivalent) before any real-value contribution/treasury mechanism goes
+live; decide on roadmap #96's stale `not_planned` closure; if/when a
+future, separately-reviewed decision reopens external-asset-for-MINI
+issuance, that decision must itself go through this same legal-review
+discipline (L96-032) rather than being treated as a documentation change.
+
+**Supersedes / superseded by:** amends D-0073's genesis-launch status
+(D-0073's design content and its application of the voice/value wall to
+the bridge/treasury layer are not superseded — only the claim, never
+explicit but implied by D-0073's original "structurally separate... per
+D-0073" whitepaper framing, that this mechanism is live or available at
+genesis). Does not supersede D-0008 (XRPL as settlement bridge design).
 ### D-0520 — Windows client packaging and install: `mini-windows-setup` engine, `mininet-setup.exe` wizard, `mini windows`/`mini selftest`, and the client's Diagnostics and Version & install views  ·  *Shipped*
 
 **Date:** 2026-09-13 · **Refs:** `crates/mini-windows-setup/`;
@@ -24959,6 +25350,52 @@ performance measurement; independent reviews and owner-opt-in release.
 
 **Supersedes / superseded by:** none. Proposal only; no rule superseded.
 
+### D-0536 — Relationship pseudonym primitives with verified FOLLOW admission · *Proposed*
+
+**Date:** 2026-10-15 · **Refs:** issue #19; `crates/mini-social/src/private_graph.rs`.
+
+**Decision:** compose the existing pairwise pseudonym inception primitive.
+`set_private_follow` accepts a caller-persisted pseudonym root KEL and its
+active delegated POST device. Delegation, signature, author binding and
+capability verification complete before any store insertion. The caller must
+persist the evolving pseudonym KEL and device state. Re-incepting the same
+deterministic root and adding a fresh random device on every call would fork
+that root's KEL and is not a valid lifecycle.
+
+**Privacy boundary:** FOLLOW edges remain public between their pseudonym DIDs.
+Linkage assertions contain plaintext real-root and pseudonym identifiers.
+Anyone holding leaked bytes can read that linkage and verify it by supplying
+the named counterpart DID. The signed counterpart field binds context; it
+provides neither confidentiality nor authentication of the verifier.
+No transport, including an ordinary pairing TCP exchange, is presumed
+confidential by this API. Authenticated confidential target exchange and
+delivery must be provided separately.
+
+**Validation:** regression source covers a persisted delegated KEL accepted
+by `mini_objects::verify_provenance`, and root-as-device, foreign,
+undelegated, SIGN-only and revoked signers rejected without FOLLOW writes.
+These changes have not been executed locally; exact-head CI is required.
+No new cryptography, verified two-store sync, external audit or launch claim.
+
+**Required follow-up:** durable pseudonym/device ownership and recovery;
+authenticated target pairing and confidential linkage delivery; complete
+verified ingestion with KEL carriers across two stores; independent review.
+These blockers keep issue #19 open.
+
+### D-0538 — Fail closed in the incomplete desktop private-follow path · *Proposed*
+
+**Date:** 2026-10-15 · **Refs:** D-0536; `Workspace::follow_privately`.
+
+**Decision:** the ordinary connection-card private-follow UI stays disabled.
+An ordinary root DID card does not authenticate a pairwise target.
+`Workspace::follow_privately` returns an explicit error without deriving
+a pseudonym, incrementing its sequence or publishing an object until durable
+pseudonym/device state and authenticated target pairing are implemented.
+A regression source checks the error, unchanged sequence and empty FOLLOW
+indexes. No local test execution is claimed.
+
+**Supersedes:** the unvalidated private-follow publishing and leak-resistance
+claims in earlier revisions of this unmerged PR. No production activation.
 
 ### D-0530 — Device hierarchy policy layer: named `DeviceTier`s over `did-mini`'s existing capability-scoped delegation (issue #14, Founder Directive 13)  ·  *Shipped*
 
@@ -25815,3 +26252,527 @@ sufficient headroom — not expected to matter on any realistic timeline.
 
 **Supersedes / superseded by:** none. Extends D-0021; no prior decision on
 extensibility testing existed to supersede.
+
+
+### D-0543 — Service ticket v2: a signed creator share, every received object attributed to its author, and a seeder/owner view of what you paid  ·  *Shipped*
+
+**Decision:** earnings and costs follow who owns content (its author) and who
+seeds it (the host who serves it), for every kind of content, not only media.
+(1) A version-2 `mini-ticket` ticket carries the creator share the receiver
+agreed (basis points, signed with the ticket) and a list of the non-media
+objects received with their sizes; version-1 tickets still read and keep the
+old local-rate behavior. (2) `split_ticket` divides one ticket's price between
+the host and the authors of the attributed content; the ledger uses it for
+both earnings and the receiver's costs (`owed_to_hosts_micro`,
+`owed_to_creators_micro`, one `costs` line per exchange). (3) A signed share is
+raised to a published floor (`CREATOR_FLOOR_BPS`, 20%) so a receiver and a host
+cannot sign authors out of their share. (4) A receiver never owes themselves:
+bytes of content the receiver authored go to the host. (5) The desktop issues
+v2 tickets for public exchanges and the Earnings view shows the seeder/owner
+split of what was paid.
+
+**Reason:** before this, the split was whatever each ledger's local setting
+said (and a redemption stated its own), only completed media paid an author,
+and a receiver saw one "owed" total. Directive 5 (evidence, not final
+ownership) is kept: this is still unsettled credit.
+
+**Constitutional impact:** Directive 5, Directive 16, Directive 18, P1. No
+dependency edge changed: `mini-ticket` stays a leaf with no value or
+governance dependency; a ticket carries no vote. No Tier-F row touched.
+Unaudited value-adjacent prototype; D-0037/D-0047 gate unchanged.
+
+**Implementation status:** shipped in `mini-ticket` (encoding, `split_ticket`,
+ledger costs, floor, 5 new tests), `mini-desktop` (`peer_link` fills the new
+fields from a before/after snapshot of the store; Earnings shows costs).
+
+**Failure point:** attribution trusts the receiver's list of received objects;
+a receiver can omit objects (authors then earn less) but cannot add money.
+A host can still ignore authors off-ledger; the floor only binds the ledger
+and any redemption that uses `split_ticket`. Redemption requests still state a
+rate and share of their own; settlement must use the tickets' signed share,
+not the request's. Private-route exchanges (encrypted) attribute nothing. The
+creator share is one global default (30%, floor 20%); there is no per-owner
+royalty and no price negotiation per content kind. Counts identity roots, not
+humans; no Sybil defence. Content not on the device at ledger time cannot be
+attributed and is credited to the host.
+
+**Required follow-up:** make the audited settlement layer read the ticket's
+signed share via `split_ticket` (not the redemption's stated share); decide
+whether owners may set a per-content royalty (and where it is signed); ticket
+pruning and aggregation (D-0417 follow-up); Sybil/personhood for payout
+eligibility (roadmap #18).
+
+**Supersedes / superseded by:** extends the ticket decision (creator share and
+host split) without superseding it; version-1 tickets remain valid.
+
+
+### D-0544 — Author royalty is a small cost-recovery fee; the only escalation is a fast-rising fee on heavy commenting (spam protection)  ·  *Shipped*
+
+**Decision:** founder direction on D-0543's open question: owners do **not**
+set their own royalty. (1) The share of attributed bytes that goes to content
+authors is a small flat fee that covers keeping data available to the public:
+default 5% (`Rate::default`), published floor 2% (`CREATOR_FLOOR_BPS`). It does
+not rise with popularity. (2) The only thing that rises is a fee on commenting
+as spam protection (`mini_ticket::comment_fee`): an author's first 3 comments
+in a trailing hour carry no fee; each further comment in that hour costs a base
+of 10 micro-MINI, doubling with every additional comment (capped at 20
+doublings). It is owed by the comment's author and computed from the author's
+own signed comment objects, so any device holding them computes the same
+amount. (3) The desktop shows the price of the next comment before posting once
+it is above zero, and the total owed in Earnings.
+
+**Reason:** a per-owner royalty is easy to game and hard to compare; a small
+uniform fee plus an expensive-by-the-dozen comment fee keeps ordinary use free
+and makes flooding costly quickly, without gatekeeping identities (Directive
+18, constitution principle 7).
+
+**Constitutional impact:** Directive 5, Directive 16, Directive 18, P1. No
+dependency edge changed (`mini-ticket` stays a leaf, no value/governance
+dependency); the fee confers no vote. No Tier-F row touched. Unaudited
+value-adjacent prototype; D-0037/D-0047 gate unchanged.
+
+**Implementation status:** shipped: `mini-ticket::comment_fee` (schedule,
+per-author ledger, next-comment price; 2 tests), ledger field
+`comment_fees_owed_micro`, defaults lowered, desktop notice and Earnings line.
+
+**Failure point:** a comment's time is declared by its author, so a custom
+client can backdate comments to spread them across windows; the fee only binds
+where a host or settlement layer applies the same function to comments it
+accepted on arrival, which is not built. The fee is per identity root: minting
+many roots pays the free allowance once per root (Sybil flooding is the
+personhood layer's job, roadmap #18). Nothing is charged or paid; the fee is
+unsettled credit and how it is shared among the hosts that kept a comment
+available is not built. The owner share is still one global default, not
+negotiable per content.
+
+**Required follow-up:** have hosts apply `comment_fees` to comments on arrival
+(so backdating gains nothing) and refuse or deprioritise unpaid heavy
+commenters; define how comment fees are shared among hosts; have the audited
+settlement layer read tickets' signed share via `split_ticket`.
+
+**Supersedes / superseded by:** amends D-0543's default creator share (30%) and
+floor (20%) to 5% and 2%; D-0543 otherwise stands. D-0543 is not edited.
+
+
+### D-0545 — Comment fees reach the hosts that kept the comment available; settlement reads the tickets' signed share  ·  *Shipped*
+
+**Decision:** two follow-ups to D-0543/D-0544. (1) A comment's fee is shared
+among the distinct providers whose deduplicated tickets list that comment as
+received (`comment_fee::host_shares`), weighted by the bytes each attested;
+any remainder goes to the first provider by DID so shares sum to the fee. A
+comment no ticket lists earns nobody anything; its fee stays owed but
+unclaimed. The ledger reports `comment_fees_earned_micro` for a host. (2)
+`settle_split` verifies a redemption request and divides it between host and
+authors from the tickets' own signed shares (raised to the floor), never from
+the share the request states; a claimant stating 0% or 100% changes nothing for
+version-2 tickets. The desktop shows the earned comment-fee line and the price
+notice in the discussion composer as well as reply boxes.
+
+**Reason:** D-0544 left two gaps: nobody was paid the comment fee, and a
+redemption request still carried a share the claimant chose.
+
+**Constitutional impact:** Directive 5, Directive 16, Directive 18, P1. No
+dependency edge changed; no vote conferred; no Tier-F row touched. Unaudited
+value-adjacent prototype; D-0037/D-0047 gate unchanged.
+
+**Implementation status:** shipped in `mini-ticket` (`host_shares`,
+`settle_split`, ledger field; 2 new tests) and `mini-desktop` (display).
+
+**Failure point:** host shares rest on receivers' own lists of what they
+received, so a receiver can leave a comment off a ticket (its host earns less)
+but cannot add money; colluding receivers and hosts could still concentrate
+shares on a favoured host by issuing tickets for it. Backdated comment times
+still evade the fee until hosts apply it on arrival. Nothing is paid; the
+settlement layer that must call `settle_split` is the externally audited one
+and is not wired. Counts identity roots, not humans.
+
+**Required follow-up:** wire `settle_split` and `host_shares` into the audited
+settlement path when D-0047 clears; apply `comment_fees` on arrival at hosts;
+a collusion study on ticket issuance (roadmap #18 for Sybil).
+
+**Supersedes / superseded by:** extends D-0543 and D-0544; supersedes neither.
+
+
+### D-0546 — The fast-rising fee covers every spammable action, not only comments  ·  *Shipped*
+
+**Decision:** founder direction ("on all spammable action") extends D-0544's
+escalation from comments to every cheap, repeatable action. `mini_ticket::
+action_fee` prices seven kinds, each with its own free allowance per trailing
+hour and a small base that **doubles with every further action of that kind**
+in the window (capped at 20 doublings): posts (5 free, base 10 micro-MINI),
+comments (3, 10), likes/votes including withdrawals (30, 1), follows (20, 5),
+community joins/leaves (10, 10), community creation (1, 100) and media uploads
+(3, 50). The fee is owed by the author, computed from the author's own signed
+objects. It is shared among the hosts that kept the object available
+(`host_shares`, completed media counted for its manifest), and `Ledger` reports
+`action_fees_owed_micro` / `action_fees_earned_micro`. The desktop refreshes
+the next price of each kind every few seconds, shows a banner whenever any is
+above zero, and a notice in the comment composers. `comment_fee` becomes
+`action_fee` (it had not shipped beyond one day).
+
+**Reason:** limiting the escalation to comments left posts, likes, follows and
+joins free to flood. Allowances are set so ordinary use never pays.
+
+**Constitutional impact:** Directive 5, Directive 16, Directive 18, P1,
+constitution principle 7 (open participation: nobody is blocked, only priced).
+No dependency edge changed; no vote conferred; no Tier-F row touched.
+Unaudited value-adjacent prototype; D-0037/D-0047 gate unchanged.
+
+**Implementation status:** shipped in `mini-ticket` (`action_fee`, ledger
+fields, 3 tests covering every kind) and `mini-desktop` (price cache, banner,
+Earnings lines).
+
+**Failure point:** allowances and bases are unmeasured starting points, so an
+honest heavy user (a very active liker) could be priced and a patient flooder
+could stay under an allowance. Object times are author-declared, so backdating
+spreads actions across windows until hosts apply the fee on arrival. The fee is
+per identity root; many roots multiply the allowances (Sybil flooding is the
+personhood layer's job). Nothing is charged or paid. Toggling a like counts as
+actions. Chat messages and encrypted private objects are not priced (their
+type is not visible to this crate).
+
+**Required follow-up:** measure real usage to tune allowances; apply the fee
+on arrival at hosts; price private/encrypted traffic by another mechanism
+(admission cost already exists at the transport layer); wire into the audited
+settlement path when D-0047 clears.
+
+**Supersedes / superseded by:** extends D-0544 and D-0545 (their comment-only
+scope and `comment_fee` names); supersedes neither.
+
+
+### D-0547 — Hosts price arrivals by their own clock, so backdating no longer dodges the action fee; a flaky signer-journal test is made robust  ·  *Shipped*
+
+**Decision:** (1) `mini_ticket::action_fee::ArrivalMeter` counts, per author
+and fee kind, how many objects have *arrived at this host* in the trailing hour,
+using only the host's clock, in bounded memory (50,000 pairs; at most
+allowance + 21 timestamps per pair). The desktop's delivery receiver now prices
+each new public object it is sent: if the price exceeds the host's ceiling
+(`ARRIVAL_CEILING_MICRO`, 10,000 micro-MINI) the object is refused. A retry of an
+object the host already holds is not a new arrival and is never priced twice.
+This closes D-0544/D-0546's "backdating evades the fee" gap for hosts that
+meter arrivals; the author-time computation stays for ledgers. (2) The
+`mini-treasury` `frost_sign` tests reopen a journal through a helper that
+retries briefly when its lock reads busy, because a sibling test that spawns a
+child process can hold a duplicate of the lock descriptor for an instant after
+a drop.
+
+**Reason:** author-declared times can be spread across windows; arrival times
+cannot be chosen by the author. The flake had failed an unrelated docs-only PR.
+
+**Constitutional impact:** Directive 18 (nothing is required from a vendor),
+Directive 15 (honest majority never reaches the ceiling), constitution
+principle 7 (priced, not gated: the ceiling is high and local). No dependency
+edge to value or governance crates (`mini-app-service` -> `mini-ticket`, a
+leaf). No Tier-F row touched. Unaudited.
+
+**Implementation status:** shipped: `ArrivalMeter` (pure, injectable clock, 1
+test), delivery receive path (1 test over real connections: five posts fit,
+the sixth and seventh are refused even with declared times ten days apart, a
+retry of a held post is accepted), frost_sign test helper (0 failures in 150
+repeated runs).
+
+**Failure point:** local state, so two hosts can disagree and a restart
+clears the counts; an author who sends to many hosts gets each host's
+allowance; a NAT'd or shared sender is one author per identity root, not per
+network address. The ceiling and allowances are unmeasured starting points. The
+meter prices only the single-object delivery path, not bulk sync ingest.
+Objects refused here are reported to the sender as a rejection, which an honest
+client cannot tell from other rejections. The test helper masks a lock-descriptor
+race in tests; it does not change production locking. Counts identity roots, not
+humans.
+
+**Required follow-up:** meter the bulk sync ingest path; persist or share
+arrival counts across restarts; measure real usage to tune the ceiling and
+allowances.
+
+**Supersedes / superseded by:** closes the arrival-side item in D-0544, D-0545
+and D-0546's follow-ups; supersedes none.
+
+
+### D-0548 — Claims from untrusted signers are shown to the operator as key-controlled only  ·  *Shipped*
+
+**Decision:** founder direction (delegating the choice to the engineering lead
+"based on the values we want"): a work claim whose signer the viewer has not
+trusted, most importantly the anonymous claim signed by the fresh unsaved
+identity `mini beta task claim` creates, is shown by `mini task show` in a
+separate `untrusted_claims` list, never inside the trusted `claims` list. Each
+entry carries `signer_trusted: false` and the key root as `controlled_key_root`.
+It is built from the self-certifying key-history carriers the store holds for
+the authors of objects linking to the task (`store::carrier_oracle_for`, using
+the per-author index; no trust granted to anyone). Unexpired claims are shown
+first, newest first; the list is capped at 32 and the rest are counted in
+`untrusted_claims_not_shown`. A claim whose signer has no key history in the
+store is not shown at all.
+
+**Reason:** the beta loop needs an operator to see that someone claimed a task,
+without the claimant giving up anonymity (Directive 9) and without the tool
+implying a known identity (Directive 8: the human is the root of trust; a
+throwaway key is not one). Review found the first draft overstated what the
+carriers prove: a persistent peer the viewer has simply not trusted appears in
+the same list, so the list and its text no longer claim the signer is
+throwaway.
+
+**Constitutional impact:** Directive 8, Directive 9, Directive 16, Directive
+18. No dependency edge changed; a claim carries no vote or value; the trusted
+claim list and its oracle are unchanged. No Tier-F row touched.
+
+**Implementation status:** shipped in `mini-cli` (`carrier_oracle_for`, `task
+show` JSON and human output, `select_untrusted`) with 3 integration tests, 1
+unit test of the selection order, and the native beta loop test.
+
+**Failure point:** it proves control of a key, nothing about who holds it, and a
+throwaway key looks the same as a persistent one. Anyone can mint any number of
+throwaway identities and claim a task; the cap keeps the view readable but does
+not prevent the flood, and a claim still has no effect on who may do the work.
+Claims by roots the viewer already trusts are never shown here: the local
+oracle, which holds their newest history including revocations, alone decides
+them, so a stale carrier cannot resurrect a revoked device's claim. Work is
+bounded: at most 10,000 objects linking to a task are examined; claims
+are grouped by author root; each author's stored objects are scanned once (up
+to 4,096, all of them, so a later revocation is merged whatever the store
+order) for the logs of that root and of up to 64 signing devices, the author's
+claims are verified against that directory, and the directory is dropped, so
+retained key-history bytes never exceed one author's slice and a many-device
+author is not rescanned per device; verified claims enter a pool of at most 256
+ordered live-lease first, then newest (so expired claims cannot displace a live
+one); keeping only logs for the author or the signing device; total key-history reads
+are capped at 200,000. Whenever a cap, eviction or truncation drops or skips
+something, the output says so (`untrusted_claims_older_not_examined`, and a
+warning line in human output even when no claim is shown). An author with more
+stored objects than the window may have their key history go unfound; that is
+reported as incomplete, not as an empty view. Claims are advisory
+coordination only.
+
+**Required follow-up:** let an operator dispose of (accept or reject) a specific
+claim from an untrusted signer; rate-limit such claims per task if flooding is
+observed.
+
+**Supersedes / superseded by:** none.
+
+### D-0549 — Participation claims are redeemed with a one-time claim key, so a reward destination is private and cannot be redirected  ·  *Shipped*
+
+**Decision:** an accepted contribution receipt's `ClaimTag` is now the public
+half of a one-time Ed25519 claim key (`mini_beta::ClaimKey`) that the
+contributor generated for exactly that contribution. The contributor redeems
+the claim by publishing a `mininet.beta/claim-redemption/v1` object holding a
+signature, made with the claim key, over `(contribution id, epoch, account)`.
+The redemption is authored by any fresh throwaway identity, so no GitHub handle,
+DID or persistent pseudonym is bound to the destination account. A participation
+grant may cite a redemption (`build_redeemed_participation_grant`); the account,
+contribution, campaign and epoch then come from the verified redemption, and
+both `BetaMiniLedger::apply_grant` and the grant-acceptance policy check
+(`validate_grant_against_policy`, used by the durable execution path)
+re-verify the proof and reject any mismatch (`BetaError::InvalidClaimProof`,
+`GrantRuleViolation`). `mini beta claim new|redeem` and `mini beta grant create
+--redemption` expose it; the contributor generates the key with `claim new` and
+hands the operator only the public tag (`contribution accept --claim-tag`), the
+bearer secret is read from a file or stdin (`--secret-file`), never argv, and a
+redemption is fully checked before any throwaway identity is stored. `mini-beta` gains one dependency, `mini-crypto`
+(reviewed primitives only); its dependency-wall test allowlist is extended by
+exactly that crate.
+
+**Reason:** the previous commitment was a hash of a secret, which could only be
+used by revealing the secret, and a revealed secret can be copied by any
+observer who then redeems to their own account first. A signature binds the
+destination, so an observer cannot redirect it. Separate contributions use
+separate keys, so they are not linked. This is #337's "private fresh claim
+path" and Directive 9 (the safest information is information the network never
+learns).
+
+**Constitutional impact:** Directive 9, Directive 16, Directive 18. No new
+cryptographic construction: Ed25519 from `mini-crypto` only (no inventing
+cryptography). No value, governance, settlement or personhood dependency
+added; Beta MINI amounts still confer no authority and no conversion promise.
+No Tier-F row touched.
+
+**Implementation status:** shipped in `mini-beta` (`claim.rs`), `mini-beta-grants`
+(policy check) and `mini-cli`; 7 adversarial tests in `claim_redemption.rs`
+(holder redeems once; non-holder cannot; a copied redemption cannot be
+redirected; a redemption for another contribution is rejected; no cross-epoch
+use; legacy random-tag receipts cannot be redeemed), 1 acceptance test with
+threshold approvals, and the CLI beta loop now runs through redeem.
+
+**Failure point:** the privacy is scoped to the destination account and holds only when the accepted source is itself anonymous. The grant and the redemption both link to the contribution, which links to its source; if that source names an identity (a signed commit or review, a GitHub handle) anyone can join that identity to the account. Removing the join needs an unlinkable proof, which is not built and would need reviewed cryptography. Without `--claim-tag`, `contribution accept` generates the key itself, so the operator knows the secret (the output says so). The claim secret is bearer material. Whoever holds it can
+redeem to their own account, and a lost secret cannot be recovered; nothing here
+defends a leaked secret. The grant authorizers' own signing identities remain
+public by design (grant policy members are public DIDs). Redemption is
+optional: a participation grant that names an account directly still works (the
+older path, and the desktop wallet's), so privacy depends on the authorizer
+using the redeemed path. Receipts created before this change carry random tags
+and cannot be redeemed. The desktop panel does not yet expose redeem.
+
+**Required follow-up:** expose redeem in the desktop BETA wallet; consider
+requiring a redemption for every participation grant once all producers use it.
+
+**Supersedes / superseded by:** none.
+
+### D-0550 — The XRPL/Monero cryptography research is implemented as engineering direction: one canonical V3 validator path, a read-only chain observer, and honest gaps  ·  *Shipped*
+
+**Decision:** founder chat direction (2026-11-08) to treat the research in PR #429
+as an executive decision and implement its coding. This is task authorization and
+engineering direction, not protocol authority and not a governance act. Implemented:
+(1) `mini-shielded-verify` gains `ClaimEvidencePoolV3` and `ShieldedClaimVerifierV3`,
+the V3 behind `mini-execution`'s existing `ClaimVerifier` boundary: evidence keyed
+by `claim_id` (a hash of every byte, so evidence cannot be replaced), canonical
+re-encoding required at admission, V3 range/MLSAG/balance verification, the fee
+taken from the deterministic quote, and genesis allocations accepted only on the
+V3 commitment basis; (2) V3 wallet scanning and amount disclosure in
+`mini-private-payment` (`scan_v3`, `AmountDisclosureV3`, `audit_amounts_v3`);
+(3) a guard test that no manifest outside `mini-treasury` enables a legacy
+hand-rolled FROST feature; (4) `mini-chain-observer`, a read-only XRPL/Monero
+observer; (5) an evidence packet for external review and a T01–T30 conformance
+matrix (`docs/design/xrpl-monero-research-conformance.md`). The research's six
+approval questions are answered there as the research's own recommended defaults,
+for correction.
+
+**Reason:** the research found the V3 primitives existed but no validator verified
+V3 claims; the highest-value, lowest-risk slice was the verifier behind the
+existing canonical boundary, proven through real quorum certificates, replay and
+snapshot restore, rather than a new payment engine. Directive 9 and the voice/value
+wall are preserved: the new verifier lives in the existing adapter crate, so
+`mini-execution`, `mini-consensus` and `mini-chain` still link no value crate.
+
+**Constitutional impact:** Directive 9, Directive 16 (P1), Directive 18, M1, M2, M3.
+No dependency edge between value and governance/review crates was added; the
+observer has no key or value dependency (enforced by a test); no Tier-F row is
+touched; no new cryptographic construction (existing reviewed primitives and the
+pinned `bulletproofs`/`frost-ristretto255` libraries only).
+
+**Implementation status:** shipped as code and tests; see the conformance matrix for
+which of T01–T30 are done, partial or not done. Nothing is activated on any network.
+
+**Failure point:** a published view key reveals amounts, not just the set of incoming payments, because the memo carrying `(amount, blinding)` is sealed under the secret the view key recovers; the V2 documentation's claim that amounts stay hidden was wrong and is corrected here, so selective amount disclosure only means something for a party without the view key; unaudited (Gate #72/#93 open); the fee function is a placeholder;
+there is no claim-evidence gossip or durable retention, so a validator can only
+verify claims it already holds; the transparent path is not retired and no state
+migration exists (needs an authorised decision with state-history rules); whole-disk
+restore of a FROST signer is not detectable locally; cost numbers are from a
+development sandbox, not a weak phone; observers cannot tell a lying quorum from an
+honest one, and Monero payments need a view-key or transaction-proof model that is
+out of scope. Real-value release remains NO-GO.
+
+**Required follow-up:** procure the external reviews; choose the acceptance-baseline
+device and run `budget_v3`; decide fee-policy activation and who controls it; design
+claim-evidence availability; decide and execute (or not) the transparent-path
+retirement; fuzz targets; a multiprocess partition test.
+
+**Supersedes / superseded by:** none.
+
+
+### D-0551 — Private participation claims are the only path: the operator cannot mint a claim key or type a participation account  ·  *Shipped*
+
+**Decision:** Founder direction (2026-11-09): rewards are always anonymous. `mini beta contribution accept` now requires `--campaign` and a contributor-generated `--claim-tag` (from `beta claim new`); the operator-generated claim key and the uncampaigned receipt are removed. `mini beta grant create --class participation` requires `--redemption`; an operator-typed `--account` is refused for participation grants (testing grants are unchanged).
+
+**Reason:** Directive 9 and the anonymous-reward goal: an operator that generated the claim secret could redeem the reward itself, and a typed account could be joined to an identified contribution.
+
+**Constitutional impact:** Directive 9, Directive 16 (P1). No dependency edge added; no Tier-F row touched; no new cryptography.
+
+**Implementation status:** shipped in `mini-cli` with updated tests (`beta_native_loop`, `beta_native_flow`, `beta_two_node_loop`). Enforced in the library too (founder go-ahead 2026-11-09): `mini-beta` refuses to build, parse or apply a participation grant without a verified redemption (and a testing grant may not cite one), `mini-beta-grants` acceptance requires the redemption to match the grant exactly, and the app service/desktop wallet take the claim redemption ID (field renamed from `contribution_id`, same wire layout) and refuse a recipient account the redemption does not name. The XRPL/Monero research document is now in `docs/research/`.
+
+**Failure point:** privacy of the reward account still holds only when the accepted source is itself anonymous (the grant links to the contribution and its source); the claim secret is bearer material; a published view key reveals shielded amounts (unchanged, documented under D-0550).
+
+**Required follow-up:** surface `claim redeem` in the desktop panel (the wallet can create a participation grant only from a redemption ID obtained elsewhere).
+
+**Supersedes / superseded by:** refines D-0549; none.
+
+
+### D-0552 — Follow-ups to D-0550: local durable V3 claim-evidence retention, exhaustive decode mutation test, real multi-process journal test  ·  *Shipped*
+
+**Decision:** Close the follow-ups that code alone can close. `ClaimEvidencePoolV3::save`/`load` persist retained claim bytes to a file (atomic replace, `claim_id` order, the recorded `claim_id` stored beside each entry); `load` re-admits every entry through the strict `insert`, checks it against its recorded id and order, and fails closed on any truncation, padding, duplication, bit rot or foreign file. A unit test checks that every strict prefix of a V3 claim is refused and that no single-byte mutation of a canonical claim can alias the original `claim_id`. A test launches four real processes sharing one observer journal and checks no record is lost.
+
+**Reason:** D-0550 listed durable retention, fuzz targets and a multiprocess test as follow-ups; these are the parts that need no external decision or audit.
+
+**Constitutional impact:** Directive 14 (simplicity: no new construction, reuses the existing strict admission path); Directive 9. No dependency edge between value and governance/review crates (`mini-shielded-verify` gains only `mini-durable`); no Tier-F row touched.
+
+**Implementation status:** shipped with tests. Not done, and why: gossip/fetch of missing claim bytes between peers (needs a network protocol and a threat model); a real `cargo-fuzz` harness (no nightly/libFuzzer environment here, so the mutation test is deterministic, not coverage-guided); a distributed multi-host partition test; the claim-redeem button in the desktop panel (adds wire commands and secret entry in the GUI, which needs its own review); transparent-path retirement, fee-policy activation and the weak-device baseline (need an authorised decision or hardware); FROST whole-disk-restore defense (needs an external monotonic counter); bridges and external audits (separate threat model and procurement).
+
+**Failure point:** the evidence file is not encrypted or access-controlled beyond the host's file permissions, and it holds claim bytes that are public on the ledger anyway; a host that never calls `save` loses evidence on restart exactly as before; `load` trusts nothing, but a full pool still fails closed rather than evicting.
+
+**Required follow-up:** the items listed above under "Not done".
+
+**Supersedes / superseded by:** extends D-0550; none.
+
+
+### D-0553 — Follow-ups to D-0552: anchored FROST signer, claim-fetch message layer, fuzz targets, desktop claim redemption, and the three decisions left open  ·  *Shipped (code); decisions Proposed*
+
+**Decision:** Close what code can close, and set out (not decide) what it cannot.
+(1) `mini_custody::anchor`: `MonotonicCounter` plus `AnchoredSigner`, which does a compare-and-set on an external counter before every FROST `commit` and `sign` and refuses a restored or forked signer (T19). (2) `mini_shielded_verify::exchange`: bounded request/response messages, a server and an ingest step for fetching missing V3 claim bytes; only solicited ids are stored. (3) `fuzz/`: cargo-fuzz targets for the claim, fetch, evidence-file and journal decoders. (4) Desktop claim redemption: `Command::BetaClaimRedeem`, a service handler that signs under a throwaway identity, and a panel section; the secret is a redacted, wiped `ClaimSecret`. (5) `docs/design/v3-activation-decisions.md` sets out transparent-path retirement, fee-policy activation and the weak-device baseline as proposals.
+
+**Reason:** D-0552 listed these as the remaining follow-ups; the founder asked for them in the next PR.
+
+**Constitutional impact:** Directive 9, Directive 14, Directive 16 (P1). No value/governance dependency edge; no Tier-F row touched; no new cryptographic construction (compare-and-set on a counter, existing signatures and hashes). The three decisions are **not** made here.
+
+**Implementation status:** shipped with tests. The anchor's counters (`MemoryCounter`, `FileCounter`) are only as external as their medium; a real deployment must back `MonotonicCounter` with an HSM/TPM counter or a remote service the other signers trust, which is not built or audited. The fetch layer has no transport, peer selection, per-peer rate limit or peer authentication. The fuzz targets compile and were smoke-run on stable without coverage instrumentation; a coverage-guided campaign needs nightly and has not run. Desktop redemption is not journaled, so a retry makes another valid redemption (a grant can cite only one) and it has had no GUI test beyond the panel's unit tests.
+
+**Failure point:** the anchor accepts a one-operation crash window by design; a counter on restored storage protects nothing; unaudited (Gate #72/#93 open). Real-value release remains NO-GO.
+
+**Required follow-up:** the three decisions in the design note; a hardware-backed counter; a transport for the fetch messages; a real fuzz campaign; bridges and the external audits.
+
+**Supersedes / superseded by:** extends D-0552; none.
+
+
+### D-0554 — Founder direction: accept the V3 activation proposals as engineering direction; weak-device baseline is the current iPhone "e" model  ·  *Accepted (direction); nothing activated*
+
+**Decision:** On 2026-11-09 the founder accepted the three proposals in `docs/design/v3-activation-decisions.md` as engineering direction: (1) retire the transparent (V2) path by starting any value-bearing network on V3 from genesis rather than migrating V2 state (option A); (2) activate a fee policy by epoch, with the policy id selecting a fee table that is genesis data changeable only through the process for other consensus parameters; (3) measure on a weak-device baseline, which the founder chose as the current iPhone "e" model.
+
+**Reason:** Every current balance is Beta test value that resets each epoch, so a migration would be inventing machinery the audit would then have to cover; a fee floor should not be set below measured verification cost; the baseline had to be a concrete device before a number could mean anything.
+
+**Constitutional impact:** Directive 14 (smaller construction over a migration); Directive 16 (P1: fee policy stays separate from balances and voting weight). Chat direction is task authorization, not protocol authority: this entry records direction and changes no consensus rule. No Tier-F row is weakened or touched.
+
+**Implementation status:** nothing is activated or switched off. V2 code remains. `quote_fee_micro` is still the placeholder. No baseline measurement exists: the harness (`mini-private-payment/tests/budget_v3.rs`, `--ignored`) is a Rust test and nothing in the repo builds or runs the claim crates on iOS, so the exact "e" model (the iPhone 16e as far as the author knows) must be confirmed and measured on a physical device by someone with one.
+
+**Failure point:** "start V3 from genesis" is only safe if no real value ever lived on V2; that is still an assumption to confirm. A fee table in genesis needs the measured numbers first, so it cannot be finalized yet. Unaudited (Gate #72/#93 open). Real-value release remains NO-GO.
+
+**Required follow-up:** an iOS build of the claim crates and a measurement run on the chosen device; the canonical Decision (with every applicable external gate) before any consensus change or activation; the external audit.
+
+**Supersedes / superseded by:** accepts the proposals of D-0553; none.
+
+
+### D-0555 — `mini-bootstrap-state`: the one-way Forge-canonical / Go-Live state log (partial discharge of issue #338)  ·  *Shipped (code); not activated*
+
+**Decision:** Add `crates/mini-bootstrap-state`, a pure leaf crate that makes the Pre-Go-Live pause's section 10 requirement machine-readable: the state is derived by replaying an append-only, hash-chained log of at most two records (`ForgeCanonical`, then `GoLive`), each naming its evidence by digest only. There is no API or record kind that moves a flag back to false, `GoLive` needs `ForgeCanonical` first, nothing may follow `GoLive`, any edited/dropped/reordered/repeated record is refused on replay, and `replay_to_head` additionally requires the **committed head** (`Log::head()`, stored by the host in storage that cannot be rolled back after every append) because a hash chain cannot show that the newest record was not cut off (there is deliberately no unanchored `replay`), and after `GoLive` `founder_integration_enabled()` is permanently false (`require_founder_integration()` fails with a clear error). Records carry no name, DID, pseudonym or other identity field.
+
+**Reason:** `docs/governance/52_PRE_GO_LIVE_GOVERNANCE_PAUSE.md` section 2 says the implementation MUST make the Go-Live transition one-way, and section 10 items 2, 4 and 11 call for an enforced one-way bit that ends Founder canonical authority; before this there was only prose.
+
+**Constitutional impact:** Directive 9 and the bootstrap governance decision; Directive 14 (smallest construction: one hash, two record kinds). No dependency on any value, governance or identity crate (enforced by a test); no Tier-F row touched.
+
+**Implementation status:** library and tests only. **Nothing consults it yet and it activates nothing**: `forge_canonical` is still false, and #338 stays open because its outage itinerary (including GitHub mirror/export after the outage) is not fully proven and the log is not yet bound to canonical Forge storage.
+
+**Failure point:** this crate does not hold the committed head or decide **who may append** a record or whether the evidence digests are real; a host that does not commit the head after every append gets no protection against truncation; a host that lets anyone write the log can write a fresh log, so the one-way property holds only for a log the host treats as canonical append-only storage (for example signed Forge objects). That binding, the enforcement call sites (`governance/exceptions.yml`, merge paths) and the outage proof are follow-up work. Unaudited.
+
+**Required follow-up:** store the log as signed canonical Forge objects; call `require_founder_integration` at every bootstrap-authority decision point; replace the date-based Founder exception with this state; finish and record the #338 outage itinerary.
+
+**Supersedes / superseded by:** none.
+
+
+### D-0556 — Exact release retrieval (D-0408) has its adversarial evidence: acceptance of issue #268 is met  ·  *Accepted*
+
+**Decision:** Record that issue #268's acceptance criteria are now backed by tests, and accept D-0408 (which was left `Proposed`). New tests: `mini-forge/tests/retrieval.rs` (the selector returns the release's own deterministic, sorted, duplicate-free closure; a second release and an unrelated object that merely mentions the release under another relation are not offered; only a release can seed a retrieval; a missing release fails rather than yielding an empty plan) and `mini-sync` `retrieval_ingest_tests` (the selector no longer follows a forward link a verifier does not read, and admits a reverse-linking candidate only if it is the right kind of object for the relation (attestation for `release`, chain entry for `prev`, approval or merge entry for `pr`); an incomplete transfer, where the server advertises a closure and ends the stream early or substitutes junk for a member, now fails with `RetrievalIncomplete` before anything is stored; an object outside the echoed allow-list is dropped and counted, not stored; tampered bytes are never stored; an author the client never trusted is refused even when asked for; garbage bytes are counted invalid without panicking; a request over the one-shot bound is refused by both the client and the responder). Existing evidence: `exact_retrieval_transfers_only_the_selected_object`, `exact_retrieval_fails_closed_when_the_selection_omits_the_seed`, and `mini-cli`'s `a_release_reaches_install_on_a_peer_that_never_shared_a_filesystem`, which retrieves a release by a fresh peer over real TCP and verifies it before writing output.
+
+**Reason:** #268 said it stays open until the code, tests, docs and evidence are all present; the adversarial tests (unsolicited, malformed, tampered, incomplete) were the missing part.
+
+**Constitutional impact:** none beyond D-0408 (no new authority, no new cryptography; retrieval never activates anything). No value/governance dependency edge.
+
+**Implementation status:** shipped with tests. The tampered/unsolicited cases are tested at the shared verify-before-insert step both retrieval and full sync use, not as a separate CLI scenario; a CLI-level negative test (a release whose chunk is withheld) is not written; the incomplete-transfer case is covered at the `mini-sync` protocol level with a hand-driven hostile server.
+
+**Failure point:** unaudited; the selector is structural, not authoritative: every edge is typed (relation name plus the object type that relation means; relations the resolver reads with any-link semantics (chain entries, a PR's project) are followed even when repeated so a resolver-valid entry is never omitted, a release's `project`/`commit`/`artifact` and a chain entry's `pr` follow the verifier's first-link semantics (only the first link is traversed), attestations and approvals are terminal evidence (their links are not traversed), a tree entry's target type is bound to its directory flag (directories target trees, files target file blobs, as `checkout` requires), a commit's `parent` links are not followed (release verification never dereferences them), a PR's `project`/`head`/`base` follow first-link semantics, chain-entry reverse candidates must link their owner under `prev` as the resolver requires, other single-valued relations that repeat are not followed, and the CLI retrieval and serving sockets carry the same read/write (and, for the client, connect) deadlines as ordinary sync; the retrieval client refuses empty response bodies and any body beyond the advertised count before buffering them (a responder cannot stream unlimited zero-byte bodies past the byte budget); the checked client derives the closure from the received objects without a second store copy, but its peak memory is still the received bytes plus the decoded objects (roughly twice the retrieval byte budget); reverse candidates must be the specific type (the verifiers count any approval/attestation/chain entry linking to the target regardless of relation name, so retrieval offers the same set, but those candidates' own forward edges stay typed and project-scoped); manifests follow only `chunk`, never `part`; project/PR/chain objects must belong to the release's own project), but tree children come from the canonical payload, amendment approvals are admitted through the chain entry they target, and the closure bound is enforced while scanning (no test exercises the 4096 cap itself); a crafted object that passes those checks can still be offered and is then rejected by the receiver's governed verification; no peer discovery, daemon or payment (non-goals of #268); on the CLI release path the responder's advertised closure must equal the closure the receiver derives from the objects it actually received (`request_retrieval_checked`), or nothing is stored; the generic `request_retrieval` (used by media and search federation) still treats the responder's list as the allow-list, so there a malicious server can offer extra objects by trusted authors, which are ordinary signed objects subject to normal ingest checks; a malicious server can also refuse to serve (availability). **Known limit, not solved here:** retrieval from a single peer cannot prove the governance history is complete. The checked client proves the advertised closure equals what the received objects justify, but a malicious responder can withhold a later chain entry or one side of a governance fork, and the derived closure still matches the subset it chose. Receiving a release this way is evidence for governed verification, not proof of canonicality; detecting withheld history needs independently obtained governance state (a second peer, the release transparency log, or an authenticated completeness proof), which this path does not build. Governance evidence reached through the reverse index is handled leniently (a candidate with a missing target is skipped, as the resolver discards an entry it cannot load) so one malformed object cannot stop a project's releases from being served.
+
+**Required follow-up:** a CLI-level negative retrieval scenario; the external audit.
+
+**Supersedes / superseded by:** accepts D-0408; none.
+
+
+### D-0557 — Strict-parsing evidence and the GitHub-adapter mapping for the Forge-native Beta workflow (issue #336 acceptance)  ·  *Accepted*
+
+**Decision:** Record that issue #336's acceptance criteria are met. New: `crates/mini-beta/tests/strict_parsing.rs` (every Beta object parser — campaign, finding, disposition, contribution — refuses a truncated, padded or empty payload, an unknown payload version, an unknown, duplicate or missing link, a wrong object type, an oversized text field and a length prefix that points past the payload; each case re-signs a valid object with exactly one change so the signature is not what rejects it) and `docs/design/beta-github-adapter-mapping.md` (a step-by-step table from the temporary GitHub adapter to the Forge-native commands, and what stays adapter-only). Existing evidence: strict round trip (`forge_beta_objects_round_trip_without_a_contributor_identity`), two independent stores syncing the whole finding→task→contribution→grant chain (`beta_two_node_loop`), the no-GitHub path (`beta_native_loop`, `beta_native_flow`), and the `mini-beta` dependency wall.
+
+**Reason:** #336 listed these acceptance items; the parsers were already strict by construction but nothing tested it, and the mapping document did not exist.
+
+**Constitutional impact:** none; evidence and documentation only. No dependency edge added; no Tier-F row touched.
+
+**Implementation status:** shipped. The Android app's coverage of the Beta workflow was not checked. Merging code into this repository is still the GitHub PR path until `forge_canonical` (issue #338).
+
+**Failure point:** the parsers are tested one mutation at a time, not fuzzed; unaudited.
+
+**Required follow-up:** #338 (outage itinerary and wiring `mini-bootstrap-state`); Android coverage check.
+
+**Supersedes / superseded by:** none.

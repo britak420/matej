@@ -19,5 +19,17 @@ mini-app-protocol = { path = "../mini-app-protocol" }
 mini-durable = { path = "../mini-durable" }
 mini-objects = { path = "../mini-objects" }
 mini-social = { path = "../mini-social" }
+mini-uniqueness = { path = "../mini-uniqueness" }
 mini-store = { path = "../mini-store" }
+mini-ticket = { path = "../mini-ticket" }
+mini-sync = { path = "../mini-sync" }
 mini-windows-vault = { path = "../mini-windows-vault" }
+mini-bearer = { path = "../mini-bearer" }
+mini-beta = { path = "../mini-beta" }
+mini-beta-exec = { path = "../mini-beta-exec" }
+mini-beta-grants = { path = "../mini-beta-grants" }
+mini-crypto = { path = "../mini-crypto" }
+blake3 = "1"
+mini-transport-security = { path = "../mini-transport-security" }
+mini-media = { path = "../mini-media" }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

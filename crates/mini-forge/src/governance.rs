@@ -874,3 +874,329 @@ fn parse_pr_payload_strict(pr: &Object) -> Option<(String, String)> {
     }
     Some((branch, title))
 }
+
+/// Verified, exact-state proposal information for interactive and automated
+/// reviewers. `approvals` uses precisely the resolver's quorum rules; readiness
+/// remains provisional local evidence, never chain finality or release authority.
+#[derive(Debug, Clone)]
+pub struct ProposalView {
+    pub id: ObjectId,
+    pub project: ObjectId,
+    pub author: Did,
+    pub branch: String,
+    pub title: String,
+    pub head: ObjectId,
+    pub base: ObjectId,
+    pub current_tip: ObjectId,
+    pub current_branch_head: Option<ObjectId>,
+    pub approvals: u32,
+    pub required_approvals: u32,
+    pub stale: bool,
+    pub forks_detected: bool,
+}
+
+/// Inspect a proposal only after verifying its author, commit and governance
+/// root. Ambiguous or extra links fail closed rather than selecting one value.
+pub fn inspect_proposal<B: Backend>(
+    store: &Store<B>,
+    oracle: &dyn IdentityOracle,
+    id: &ObjectId,
+) -> Result<ProposalView> {
+    inspect_proposal_with_state(store, oracle, id, None, None)
+}
+
+fn inspect_proposal_with_state<B: Backend>(
+    store: &Store<B>,
+    oracle: &dyn IdentityOracle,
+    id: &ObjectId,
+    resolved: Option<(&ObjectId, &ProjectState)>,
+    listing: Option<&mut ListingState>,
+) -> Result<ProposalView> {
+    let pr = store.get(id)?;
+    if pr.object_type != ObjectType::Custom(PR_TYPE.to_string()) || !author_verified(oracle, &pr) {
+        return Err(ForgeError::BadObject);
+    }
+    let (branch, title) = parse_pr_payload_strict(&pr).ok_or(ForgeError::BadObject)?;
+    let link = |rel: &str| -> Result<ObjectId> {
+        let mut links = pr.links.iter().filter(|l| l.rel == rel);
+        let target = links.next().ok_or(ForgeError::BadObject)?.target.clone();
+        if links.next().is_some() {
+            return Err(ForgeError::BadObject);
+        }
+        Ok(target)
+    };
+    if pr.links.len() != 3 {
+        return Err(ForgeError::BadObject);
+    }
+    let project = link("project")?;
+    let head = link("head")?;
+    let base = link("base")?;
+    let commit = store.get(&head)?;
+    if !author_verified(oracle, &commit) {
+        return Err(ForgeError::BadObject);
+    }
+    // Full tree validation can cost up to the checkout limits. Many proposals
+    // may reference one stored head, so a listing validates each head once and
+    // charges the bytes it consumed against the listing's total work cap.
+    let well_formed = match listing {
+        Some(state) => match state.heads.get(&head) {
+            Some(known) => *known,
+            None => {
+                if state.spent_bytes >= state.max_bytes {
+                    return Err(ForgeError::ListingBudgetExceeded);
+                }
+                let (checked, cost) = crate::commit_validation_cost(store, &commit);
+                state.spent_bytes = state.spent_bytes.saturating_add(cost);
+                if state.spent_bytes > state.max_bytes {
+                    return Err(ForgeError::ListingBudgetExceeded);
+                }
+                state.heads.insert(head.clone(), checked);
+                checked
+            }
+        },
+        None => crate::commit_is_well_formed(store, &commit),
+    };
+    if !well_formed {
+        return Err(ForgeError::BadObject);
+    }
+    let owned_state;
+    let state = match resolved {
+        Some((expected, state)) if expected == &project => state,
+        Some(_) => return Err(ForgeError::BadObject),
+        None => {
+            owned_state = resolve_project(store, oracle, &project)?;
+            &owned_state
+        }
+    };
+    let approvals = quorum(
+        store,
+        oracle,
+        id,
+        Some(&head),
+        &state.policy,
+        &pr.author_human,
+    )?;
+    Ok(ProposalView {
+        id: id.clone(),
+        project,
+        author: pr.author_human,
+        branch: branch.clone(),
+        title,
+        head,
+        stale: base != state.tip,
+        base,
+        current_tip: state.tip.clone(),
+        current_branch_head: state
+            .branches
+            .iter()
+            .find(|(b, _)| b == &branch)
+            .map(|(_, h)| h.clone()),
+        approvals,
+        required_approvals: state.policy.min_approvals,
+        forks_detected: state.forks_detected,
+    })
+}
+
+/// Maximum proposals returned by one listing page (and by [`list_proposals`]).
+pub const MAX_LISTING_PAGE: usize = 1024;
+/// Default total tree-validation bytes one listing may consume across all
+/// distinct proposal heads (each head may cost up to `MAX_CHECKOUT_BYTES`).
+pub const MAX_LISTING_VALIDATION_BYTES: usize = 1024 * 1024 * 1024;
+
+/// Bounds for one [`list_proposals_page`] call.
+#[derive(Debug, Clone, Copy)]
+pub struct ListingLimits {
+    /// Index into the id-sorted candidate objects linking to the project
+    /// (candidates are paged BEFORE inspection; non-proposals count as slots).
+    pub offset: usize,
+    /// Candidates inspected in this page; at most [`MAX_LISTING_PAGE`].
+    pub page_size: usize,
+    /// Total tree-validation bytes this page may consume; exceeding it fails
+    /// closed with `ForgeError::ListingBudgetExceeded`.
+    pub max_validation_bytes: usize,
+}
+
+impl Default for ListingLimits {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            page_size: MAX_LISTING_PAGE,
+            max_validation_bytes: MAX_LISTING_VALIDATION_BYTES,
+        }
+    }
+}
+
+/// One page of proposals plus where to continue (`None` when exhausted).
+#[derive(Debug, Clone)]
+pub struct ProposalPage {
+    pub proposals: Vec<ProposalView>,
+    pub next_offset: Option<usize>,
+}
+
+struct ListingState {
+    heads: std::collections::HashMap<ObjectId, bool>,
+    spent_bytes: usize,
+    max_bytes: usize,
+}
+
+/// Deterministic, bounded page of locally available verified proposals.
+/// Candidates are sorted by id and sliced BEFORE any inspection, and the
+/// tree-validation work for the whole page is capped; exceeding the cap fails
+/// closed rather than returning a silently truncated page. Limits: the cap
+/// counts content bytes walked during head validation (each distinct head once),
+/// not signature verification, quorum or store-read overhead, and
+/// `linking_to` still enumerates candidate ids (not objects) for the project.
+pub fn list_proposals_page<B: Backend>(
+    store: &Store<B>,
+    oracle: &dyn IdentityOracle,
+    project: &ObjectId,
+    limits: ListingLimits,
+) -> Result<ProposalPage> {
+    if limits.page_size == 0 || limits.page_size > MAX_LISTING_PAGE {
+        return Err(ForgeError::FieldTooLarge);
+    }
+    let candidates = sorted_candidates(store, project)?;
+    let end = limits
+        .offset
+        .saturating_add(limits.page_size)
+        .min(candidates.len());
+    let start = limits.offset.min(end);
+    let proposals = inspect_candidates(
+        store,
+        oracle,
+        project,
+        &candidates[start..end],
+        limits.max_validation_bytes,
+    )?;
+    Ok(ProposalPage {
+        proposals,
+        next_offset: (end < candidates.len()).then_some(end),
+    })
+}
+
+fn sorted_candidates<B: Backend>(store: &Store<B>, project: &ObjectId) -> Result<Vec<ObjectId>> {
+    let mut candidates = store.linking_to(project)?;
+    candidates.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(candidates)
+}
+
+fn inspect_candidates<B: Backend>(
+    store: &Store<B>,
+    oracle: &dyn IdentityOracle,
+    project: &ObjectId,
+    candidates: &[ObjectId],
+    max_validation_bytes: usize,
+) -> Result<Vec<ProposalView>> {
+    let state = resolve_project(store, oracle, project)?;
+    let mut listing = ListingState {
+        heads: std::collections::HashMap::new(),
+        spent_bytes: 0,
+        max_bytes: max_validation_bytes,
+    };
+    let mut proposals = Vec::new();
+    for id in candidates {
+        match inspect_proposal_with_state(
+            store,
+            oracle,
+            id,
+            Some((project, &state)),
+            Some(&mut listing),
+        ) {
+            Ok(view) if &view.project == project => {
+                if proposals.len() >= MAX_LISTING_PAGE {
+                    return Err(ForgeError::FieldTooLarge);
+                }
+                proposals.push(view);
+            }
+            Err(ForgeError::ListingBudgetExceeded) => {
+                return Err(ForgeError::ListingBudgetExceeded)
+            }
+            _ => {}
+        }
+    }
+    Ok(proposals)
+}
+
+/// Deterministic listing of locally available verified proposals. Invalid or
+/// unknown-identity objects are never presented as reviewable proposals.
+/// Bounded: at most [`MAX_LISTING_PAGE`] proposals and the default
+/// validation-byte cap across all heads; exceeding either returns an error
+/// (never a truncated list). Use [`list_proposals_page`] for larger projects.
+/// Limit: this unpaged form still inspects every candidate object linking to
+/// the project (including governance entries) before the caps can trip.
+pub fn list_proposals<B: Backend>(
+    store: &Store<B>,
+    oracle: &dyn IdentityOracle,
+    project: &ObjectId,
+) -> Result<Vec<ProposalView>> {
+    let candidates = sorted_candidates(store, project)?;
+    inspect_candidates(
+        store,
+        oracle,
+        project,
+        &candidates,
+        MAX_LISTING_VALIDATION_BYTES,
+    )
+}
+
+/// Verified review evidence. `eligible_approval` means this verdict satisfies
+/// current policy and exact-head rules; repeated roots still count only once
+/// in ProposalView::approvals. Rejection is evidence, never an approval.
+#[derive(Debug, Clone)]
+pub struct ProposalReview {
+    pub id: ObjectId,
+    pub reviewer: Did,
+    pub reviewed_head: ObjectId,
+    pub approved: bool,
+    pub eligible_approval: bool,
+}
+
+pub fn proposal_reviews<B: Backend>(
+    store: &Store<B>,
+    oracle: &dyn IdentityOracle,
+    id: &ObjectId,
+) -> Result<Vec<ProposalReview>> {
+    let view = inspect_proposal(store, oracle, id)?;
+    let state = resolve_project(store, oracle, &view.project)?;
+    let mut reviews = Vec::new();
+    for review_id in store.linking_to(id)? {
+        let obj = store.get(&review_id)?;
+        if obj.object_type != ObjectType::Custom(APPROVE_TYPE.to_string())
+            || !author_verified(oracle, &obj)
+        {
+            continue;
+        }
+        let bytes = match &obj.payload {
+            Payload::Public(b) => b,
+            _ => continue,
+        };
+        let approved = match bytes.first() {
+            Some(&VERDICT_APPROVE) => true,
+            Some(&0) => false,
+            _ => continue,
+        };
+        let mut offset = 1;
+        let Some(head) = take_str(bytes, &mut offset) else {
+            continue;
+        };
+        if offset != bytes.len() {
+            continue;
+        }
+        let Ok(reviewed_head) = ObjectId::parse(&head) else {
+            continue;
+        };
+        let eligible_approval = approved
+            && reviewed_head == view.head
+            && obj.author_human != view.author
+            && state.policy.contains(&obj.author_human);
+        reviews.push(ProposalReview {
+            id: review_id,
+            reviewer: obj.author_human,
+            reviewed_head,
+            approved,
+            eligible_approval,
+        });
+    }
+    reviews.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    Ok(reviews)
+}

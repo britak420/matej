@@ -16,6 +16,20 @@ for part of the claim, gap documented) · **prototype** (real code, but
 explicitly founder-reviewed only, pending external audit) · **design-only**
 (written design exists, no code yet) · **not started**.
 
+## V3 validator path and read-only chain observer (D-0550)
+
+**Shipped as code, not activated, unaudited:** `mini-shielded-verify` now has a V3
+evidence pool and `ClaimVerifier` behind the existing canonical execution boundary,
+proven through real quorum certificates, replay and snapshot restore
+(`tests/canonical_chain_v3.rs`); V3 wallet scanning and amount disclosure in
+`mini-private-payment`; a FROST legacy-quarantine guard; and `mini-chain-observer`
+(read-only XRPL/Monero observation, no keys, no minting). **Not built:** claim-
+evidence gossip/retention, a calibrated fee policy, the transparent-path retirement
+and any state migration, fuzz targets, weak-device measurements, bridges. Real-value
+release stays NO-GO. Map of what is tested and what is not:
+[conformance](design/xrpl-monero-research-conformance.md); external-review hand-off:
+[evidence packet](gates/v3-composition-evidence-packet.md).
+
 ## Proposed offline credit and account primitives (D-0529)
 
 **Prototype, not activated:** reusable signed credit allowances, sender-side
@@ -609,6 +623,13 @@ given time.
   not a new one. 5 tests, including a raw-socket regression proving a
   request never crosses the wire unencrypted.
 
+- **prototype, opt-in scan hint** — `mini-value` exposes domain-separated
+  BLAKE3 stealth view tags and tagged recognition. DH computation remains
+  necessary; tag mismatches skip the subsequent address multiplication.
+  Existing wire formats and wallets are unchanged. Matching hints still
+  require full address verification; authenticated hint transport and
+  unfiltered recovery scanning remain integration work. See
+  `docs/design/roadmap-review-implementation.md` and `mini-value/tests/view_tags.rs`.
 - **prototype** — `mini-value`: stealth addresses, linkable ring
   signatures, Bulletproofs confidential amounts (D-0036/D-0040). Real,
   tested, founder-reviewed, **pending external audit** — see `docs/
@@ -963,7 +984,9 @@ given time.
   vendored `bulletproofs`, `PrivatePaymentV3` wire format, calibrated
   decoy distribution), which remain entirely unimplemented.
 - **policy kernel implemented; integration and external review open
-  (proposed D-0413)** — the treasury economic model (D-0073,
+  (proposed D-0413); contribution/bridge-issuance mechanism deferred at
+  genesis (D-0542, Gate #96 legal review, pending counsel signature)** —
+  the treasury economic model (D-0073,
   `docs/design/treasury-economic-model.md`: XRPL/XMR bridge split,
   contribution epochs, oracle/vesting/issuance-ceiling mechanism) and the
   long-term issuance/anti-whale model (D-0074, `docs/design/
@@ -1715,6 +1738,36 @@ given time.
   six-vs-eleven-vs-seventeen ambiguity across SPEC-00/v2/this repo.
 
 ## 10. Self-hosted forge spine (D-0066, tracking issue #102)
+
+**Resident AI owner assistance:** the desktop now has an explicitly configured
+local-model assistant and local inspection/search; CLI tools add diagnostics,
+source-granted questions, confirmed patch workflows, hosting plans and budget
+arithmetic. Model output remains labeled advisory text and cannot dispatch
+actions, acquire human approval weight or authorize funds. This is local
+assistance, not a paid peer-inference marketplace or a closed external gate.
+See [Resident AI](design/resident-ai.md) for setup, boundaries and evidence.
+
+
+**Native Forge Unix launch profile:** history migration now preserves merge
+parents and executable bits with verified bounded continuation; iterative Git
+mirrors support deep ancestry. The persistent service adds pinned, trusted-KEL
+mutual endpoint authentication, allowlists, bounded workers and graceful stop;
+paged/windowed exchange supports stores beyond a single ID frame. Local seed
+initialization/loading is hardened. The repeatable software gate is
+`python3 tools/check_native_forge.py --release`. See
+[the profile and remaining external boundaries](design/native-forge-launch.md).
+This is source-collaboration readiness, not a governance cutover or a claim
+that hardware, research, external audit or global launch gates are closed.
+
+
+**Native migration/workspace/review implementation:** local SHA-1/SHA-256 Git
+snapshot import with signed provenance, new Git export mirrors, bounded native
+source workspaces, structured exact-head proposal/review/diff commands and saved
+peer synchronization now compose the existing Forge primitives. This is
+engineering preparation, not a governance cutover or external gate closure.
+See [Native Forge migration and collaboration](design/native-forge-migration.md)
+for commands, compatibility boundaries and acceptance evidence.
+
 
 Not one of the nine `docs/INVARIANTS.md` domains — a founder-adopted
 external-audit-driven development-sequencing initiative
@@ -3159,3 +3212,114 @@ shared "community" list as one's own local rules (constitution principle
 convention. 12 unit tests. Not yet wired into any client — `mini-desktop`
 still has its own separate `muted.txt`, and integrating both onto
 `mini-safety` is open follow-up.
+
+### Owner-controlled seed runtime (draft branch)
+
+The `mini-seed` pool and `mini seed` CLI connect owner-selected public signed
+objects to retention days, bounded quotas, authenticated seed-only serving,
+explicit-peer following and reseeding, and real mutually signed delivery
+receipts. Optional paid delivery accepts external wallet-signed settlement claims
+and exports their unchanged wire bytes as **pending**, never a finalized balance.
+No global discovery, automatic payout/finality reconciliation, fair-exchange
+escrow, web search/ranking pipeline integration, private-data seeding or remote deletion
+is claimed. This developer profile is documented in `docs/design/seed-network.md`.
+
+The draft seed runtime now also includes explicit owner-local seed contacts,
+signed expiring provider snapshots, rollback-resistant bounded catalogues,
+original-signature relay/import/export, multi-provider fallback and live mesh
+following. `mini seed search` verifies returned signed public UTF-8 source
+objects and produces excerpts locally, with literal matching and stable ID order;
+it does not feed payments/replica counts into ranking. Current KELs are rechecked
+before cached hints are used. Neither advertisements nor contact activation create
+a canonical provider registry, personhood proof or automatic trust. Global DHT,
+NAT traversal, web-ranking integration and finalized payouts remain unfinished.
+
+The seed runtime now supports bounded reviewed collections: typed native commit
+history and shared trees/blobs, strict media manifests/superblocks/chunks, or an
+explicit general public link closure. Exact previews bind the full owner/home/store
+selection and days; atomic pool admission publishes one manifest after all quota
+and source checks. Collection retrieval resumes from verified ordinary-store
+objects with shared attempt/body-byte windows, and media export streams verified
+whole-digest bytes without overwriting an existing destination. Reconstructed
+media and expanded source-tree work have independent bounds. Graph retrieval never
+automatically shares downloaded material or alters governance/canonical state.
+
+The draft desktop Seed network view now exposes the existing CLI node's pool,
+contacts/catalogues, verified search/retrieval, reviewed collection retention,
+bounded resumable fetch/export, authenticated hosting and explicit mesh following.
+It uses typed subprocess actions against an owner-selected existing CLI profile,
+separate from the desktop vault; view entry starts no jobs. This is a coding
+checkpoint, with desktop/hardware launch validation still pending. See the
+owner-control section in `docs/design/seed-network.md`.
+
+
+Desktop seed onboarding now supports explicitly creating a separate CLI identity,
+public-key export, verified KEL inspection, and exact-bundle-confirmed local trust.
+Both bundled logs/delegation verify before trust writes; existing trusted histories
+must extend without rollback/fork. Pairing does not activate an endpoint. Structured
+identity/KEL JSON preserves existing human CLI output. Desktop vault unification,
+OS-keychain protection for CLI seeds and CLI key rotation remain unfinished.
+### Resident desktop reviewed local edits (draft)
+
+The Resident AI desktop now composes bounded local file replacements, displays
+original/replacement review and requires an exact preview-ID confirmation before
+apply. Model answers are literal unapplied drafts. Cooperating patch writers are
+serialized; staged originals support non-truncating best-effort rollback, and new
+files use no-overwrite publication. Recovery artifacts are excluded from context
+and Forge snapshots. This is an owner-reviewed local edit workflow, not autonomous
+coding, test execution, proposal submission, multi-file crash atomicity or a
+statement that the wider Mininet platform is production-ready.
+
+Resident reviewed edits now have explicit workspace-local staged-draft save,
+resume, metadata inspection and exact-ID removal in desktop and CLI. Resume
+revalidates current source, rebuilds original review text and restores no apply
+authorization. Private bounded source checkpoints are excluded from model context,
+Forge snapshots and Git staging rules in this repository. Unstaged editor text,
+autosave, durable execution receipts and automatic crash recovery are not added.
+
+Resident drafts now protect unsaved work on ordinary close/workspace changes,
+use compare-and-save in the desktop to reject competing checkpoint replacement,
+and expose stale replacement/current-source comparison for explicitly acknowledged
+manual repair. Recovery loads only an unstaged editor draft with the accepted
+current baseline; it never silently rebases, stages, applies or restores approval.
+
+### Native source snapshot review (draft)
+
+The native CLI now previews a complete unsigned workspace manifest and can require
+its exact snapshot ID before signing a source commit. Bytes, portable executable
+modes, paths/empty directories and canonical root are bound; confirmed signing
+uses the same in-memory snapshot and requires an existing identity. Source-only
+confirmation does not bind project/branch/message/parent metadata, submit a
+proposal, change governance or imply checks have run. See
+`docs/design/reviewed-native-workspace.md` for the supported boundary.
+
+Native reviewed workspace commits now also have a full signing-plan preview and
+exact confirmation path binding source plus selected profile/store, signer DIDs,
+project/branch/message and captured governed context. This is proposed-commit
+construction, not canonical adoption, one-use authorization, distributed state
+locking, source test execution or release approval.
+
+Native proposal handoff now previews and confirms a plan binding exact commit
+head, signer, project, title, branch and governed base/context. The reviewed path
+checks head provenance and bounded checkout shape before sequence allocation,
+rejects stale plans, and signs from the captured context. It creates a local
+proposal only; replication, approval, quorum and merge remain explicit. Focused
+CLI and unit checks cover end-to-end handoff, stale metadata/governance, untrusted
+head provenance and missing-store refusal. No hardware or production claim.
+## Proposed integrated runtime delivery slice
+
+Draft PR #379 extends the existing application core with a bounded durable
+public-post outbox, persistent peer authorization, authenticated exact-object
+delivery, verified-storage acknowledgments, retry/cancellation state and idle
+service scheduling. Networking stays default off and requires an unlocked
+identity; queued bytes survive locked restarts. This is a reachable numeric-TCP
+profile, not NAT traversal, a private messenger, calling, or whole-product beta
+certification. See `docs/design/durable-public-delivery.md` and the journey-level
+acceptance register in `docs/planning/integrated-beta-delivery.md`.
+
+Desktop follow/unfollow mutations now have a proposed application-service path: a
+bounded typed command, canonical legacy-compatible builder, exact-byte journal,
+restart-safe receipts and feed events. All desktop follow call sites use this
+path rather than renderer unlocking/sequencing. New signatures require explicit
+core unlock; duplicate receipts remain readable while locked. Other social/media
+mutators still need migration; this is not a whole-product readiness claim.
