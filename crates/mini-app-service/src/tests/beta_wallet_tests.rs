@@ -1474,10 +1474,10 @@ fn a_journaled_but_uncommitted_policy_or_grant_is_recovered_not_duplicated() {
 }
 
 #[test]
-fn storage_status_reports_a_level_and_sweeps_stale_temporaries_in_the_profile() {
+fn storage_status_reports_a_level_and_preserves_unowned_files_in_the_profile() {
     let (mut core, root) = unlocked("storage-status");
-    // A stale interrupted-write temporary deep in the profile is garbage; a
-    // fresh one (a write in progress) and real files must stay.
+    // Neither age nor a temporary-looking name proves that data is garbage.
+    // Status/housekeeping must preserve every unowned file in the profile.
     let dir = root.join("app-service/outbox");
     fs::create_dir_all(&dir).unwrap();
     let stale = dir.join("rec.json.99999-1.tmp");
@@ -1497,9 +1497,7 @@ fn storage_status_reports_a_level_and_sweeps_stale_temporaries_in_the_profile() 
         Reply::Storage { level, .. } => assert!(level <= 2),
         _ => panic!("unexpected reply"),
     }
-    // The sweep only runs when space is not Ok, so assert the invariants that
-    // hold either way: nothing that must stay was ever removed.
-    assert!(fresh.exists() && real.exists());
+    assert!(stale.exists() && fresh.exists() && real.exists());
     fs::remove_dir_all(root).unwrap();
 }
 

@@ -13,20 +13,20 @@
 //! Reclaimers must only delete data that can be regenerated or that is
 //! unambiguously garbage (interrupted temporaries, rebuildable caches,
 //! expired leases). They must never delete user data, keys, receipts or
-//! anything append-only.
+//! anything append-only. No generic file sweep is registered by default:
+//! a filename and modification time cannot establish ownership, abandonment,
+//! or whether a staged file is still needed for recovery. Domain-specific
+//! cleanup must establish those facts under the owning writer's coordination.
 
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
 
 /// Headroom always kept free so small control writes (journals, locks, KEL
 /// events) can still commit when bulk data has filled the disk.
 pub const RESERVE_BYTES: u64 = 8 * 1024 * 1024;
 /// Below this much free space apps should warn the user.
 pub const LOW_BYTES: u64 = 256 * 1024 * 1024;
-/// Interrupted-write temporaries older than this are garbage.
-const STALE_TEMP_AGE: Duration = Duration::from_secs(600);
 
 /// How much headroom remains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,7 +44,7 @@ pub type Reclaimer = fn(dir: &Path) -> u64;
 
 fn registry() -> &'static Mutex<Vec<Reclaimer>> {
     static R: OnceLock<Mutex<Vec<Reclaimer>>> = OnceLock::new();
-    R.get_or_init(|| Mutex::new(vec![sweep_stale_temporaries as Reclaimer]))
+    R.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 /// A housekeeper frees *regenerable* data under `dir` at a safe point (the
@@ -81,7 +81,7 @@ pub struct HousekeepReport {
     pub freed_bytes: u64,
 }
 
-/// Run every registered housekeeper (and the built-in stale-temporary sweep)
+/// Run every registered domain-specific housekeeper
 /// when the volume holding `dir` is not `Ok`. Cheap when space is fine: one
 /// free-space query. Call it at startup and on a timer from the host.
 pub fn housekeep(dir: &Path) -> HousekeepReport {
@@ -95,7 +95,6 @@ pub fn housekeep(dir: &Path) -> HousekeepReport {
             freed_bytes: 0,
         };
     }
-    sweep_stale_temporaries(dir);
     let hs: Vec<Housekeeper> = housekeepers().lock().map(|v| v.clone()).unwrap_or_default();
     for h in hs {
         h(dir, before);
@@ -190,71 +189,9 @@ pub fn ensure_space(path: &Path, needed: u64) -> io::Result<()> {
     ))
 }
 
-/// Built-in reclaimer: delete interrupted atomic-write temporaries
-/// (`<name>.<pid>-<seq>.tmp`) older than ten minutes in `dir`.
-fn sweep_stale_temporaries(dir: &Path) -> u64 {
-    sweep_tree(dir, 0)
-}
-
-/// Same sweep, descending at most four levels (durable writers keep their
-/// temporaries beside their own files, e.g. `app-service/outbox`). Symlinks
-/// are never followed.
-fn sweep_tree(dir: &Path, depth: u8) -> u64 {
-    let mut freed = 0;
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    for entry in entries.flatten() {
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        if meta.is_dir() {
-            if depth < 4 {
-                freed += sweep_tree(&entry.path(), depth + 1);
-            }
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !meta.is_file() || !is_atomic_temp(&name) {
-            continue;
-        }
-        let old = meta
-            .modified()
-            .ok()
-            .and_then(|m| SystemTime::now().duration_since(m).ok())
-            .is_some_and(|age| age >= STALE_TEMP_AGE);
-        if old && std::fs::remove_file(entry.path()).is_ok() {
-            freed += meta.len();
-        }
-    }
-    freed
-}
-
-fn is_atomic_temp(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".tmp") else {
-        return false;
-    };
-    let Some((_, suffix)) = stem.rsplit_once('.') else {
-        return false;
-    };
-    suffix.split_once('-').is_some_and(|(pid, seq)| {
-        !pid.is_empty()
-            && !seq.is_empty()
-            && pid.bytes().chain(seq.bytes()).all(|b| b.is_ascii_digit())
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn temp_name_recognition_is_strict() {
-        assert!(is_atomic_temp("state.json.12-3.tmp"));
-        assert!(!is_atomic_temp("state.json"));
-        assert!(!is_atomic_temp("notes.tmp"));
-        assert!(!is_atomic_temp("a.b-c.tmp"));
-    }
 
     #[test]
     fn plenty_of_space_passes_and_absurd_requests_fail_plainly() {
@@ -319,32 +256,5 @@ mod tests {
             .filter(|x| **x as usize == counting as Housekeeper as usize)
             .count();
         assert_eq!(n, 1);
-    }
-
-    #[test]
-    fn stale_temporaries_are_swept_but_fresh_ones_and_real_files_are_kept() {
-        let dir = std::env::temp_dir().join(format!("mini-space-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let fresh = dir.join("a.json.1-1.tmp");
-        let real = dir.join("a.json");
-        std::fs::write(&fresh, b"x").unwrap();
-        std::fs::write(&real, b"x").unwrap();
-        assert_eq!(sweep_stale_temporaries(&dir), 0, "fresh temp is kept");
-        assert!(fresh.exists() && real.exists());
-        // Nested temporaries are found; only the old one is removed.
-        let nested = dir.join("a/b");
-        std::fs::create_dir_all(&nested).unwrap();
-        let old_tmp = nested.join("x.json.7-7.tmp");
-        std::fs::write(&old_tmp, b"yy").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&old_tmp)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(3600))
-            .unwrap();
-        assert_eq!(sweep_stale_temporaries(&dir), 2);
-        assert!(!old_tmp.exists() && fresh.exists() && real.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
