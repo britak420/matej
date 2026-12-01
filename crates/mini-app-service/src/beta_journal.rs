@@ -312,7 +312,7 @@ pub(crate) fn owned_nonces(dir: &Path, epoch: &[u8; 32]) -> Result<Vec<[u8; 32]>
 }
 
 fn unhex(value: &str) -> Result<Vec<u8>, ServiceError> {
-    if value.len() % 2 != 0 {
+    if !value.len().is_multiple_of(2) {
         return Err(corrupt());
     }
     (0..value.len() / 2)

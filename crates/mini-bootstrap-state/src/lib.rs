@@ -292,7 +292,7 @@ pub fn replay_to_head(bytes: &[u8], committed_head: [u8; 32]) -> Result<Log, Sta
 }
 
 fn replay_chain(bytes: &[u8]) -> Result<Log, StateError> {
-    if bytes.len() % RECORD_BYTES != 0 || bytes.len() > 2 * RECORD_BYTES {
+    if !bytes.len().is_multiple_of(RECORD_BYTES) || bytes.len() > 2 * RECORD_BYTES {
         return Err(StateError::Malformed);
     }
     let mut log = Log::new();

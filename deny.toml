@@ -19,19 +19,6 @@ all-features = true
 [advisories]
 version = 2
 ignore = [
-    # RUSTSEC-2026-0620 (2026-12-01): curve25519-dalek AVX-512 backend
-    # computes wrong scalar multiplications. No patched 4.x exists and the
-    # only fixed line (5.x) is not reachable here: ed25519-dalek 2.x,
-    # x25519-dalek 2.x, bulletproofs and frost-ristretto255 all depend on
-    # 4.x. The 4.x AVX-512 backend is nightly-only
-    # (`--cfg curve25519_dalek_backend="unstable_avx512"`) or runtime
-    # selected on nightly; this tree builds on the stable pin in
-    # rust-toolchain.toml and sets no such cfg or target-cpu=native (no
-    # `.cargo/config*` rustflags). Re-evaluate when the dalek-based crates
-    # move to curve25519-dalek 5.x; remove this ignore then. Not audited:
-    # this is a reachability argument, and builders must not enable the
-    # AVX-512 backend.
-    { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only; nightly-only on 4.x, not enabled in this stable-toolchain build; no patched 4.x and 5.x blocked by dalek dependents" },
     # No safe upgrade exists (advisory's own "Solution" field). Reachable
     # only through mini-desktop's font-rendering stack (egui's default
     # bundled fonts): ab_glyph -> owned_ttf_parser -> ttf-parser. Not a

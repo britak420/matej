@@ -26827,3 +26827,20 @@ retirement; fuzz targets; a multiprocess partition test.
 **Required follow-up:** remove the ignore when the dalek-based crates move to `curve25519-dalek` 5.x; consider a CI step that fails if rustflags or toolchain enable the AVX-512 backend.
 
 **Supersedes / superseded by:** none.
+
+
+### D-0561 — Move the tree to curve25519-dalek 5.x by carrying in-tree copies of frost-ristretto255 and bulletproofs (issue: RUSTSEC-2026-0620)  ·  *Accepted*
+
+**Decision:** Move the workspace off `curve25519-dalek` 4.x. `ed25519-dalek` and `x25519-dalek` (in `mini-crypto`) move to their published 3.0.0 releases, and `mini-treasury`, `mini-value` and `mini-value-selftest` use `curve25519-dalek` 5. The two crates that have no 5.x-compatible release, `frost-ristretto255` 3.0.0 (pins `=4.1.3`) and `bulletproofs` 5.0.0 (requires `^4.1.1`), are carried in `third_party/` as minimally patched copies and wired in with `[patch.crates-io]`. The patches (`third_party/patches/`, `third_party/README.md`) change only dependency versions and the three dalek API differences: `Scalar::random` (rand_core 0.10 vs 0.6, replaced by the same 64-byte wide reduction), `hash_from_bytes::<Sha3_512>` (digest 0.11 vs 0.10, replaced by SHA3-512 then `from_uniform_bytes`), and `batch_invert`/`Group::is_identity` renames. `Cargo.lock` now carries a single `curve25519-dalek` (5.1.0) and the D-0560 `deny.toml` ignore for RUSTSEC-2026-0620 is removed.
+
+**Reason:** The founder directed the migration rather than leaving a reasoned ignore (D-0560). The published frost and bulletproofs releases cannot be used with 5.x, and waiting upstream leaves the advisory ignore standing indefinitely. Carrying minimally patched copies of already-published, peer-reviewed constructions is composition of prior art done in-house (CLAUDE.md; D-0063), not a new cryptographic design.
+
+**Constitutional impact:** none. No frozen invariant, wire format, transcript label or verification rule changed; no dependency edge added between value and governance crates (P1 unaffected). The port touches custody (#93) and range-proof code that are still unaudited, so this does not weaken any audit gate (D-0037/D-0047).
+
+**Implementation status:** shipped. Upstream test suites were run against the patched sources in a scratch copy: frost-ristretto255 (including RFC 9591 vectors, integration, serialization, serde, rerandomized and recreation tests) and bulletproofs (30 unit tests, the range-proof integration test and doctests). Workspace tests for the dependent crates pass against the copies. The workspace's declared `rust-version` is raised from 1.83 to 1.88: ed25519-dalek 3 pulls `sha2` 0.11, which needs 1.88 (Codex review finding). `mini-build-runner-wasmtime` already declares its own 1.95 floor for the wasmtime stack. 1.95 workspace-wide was tried and rejected: it newly enables clippy lints (e.g. `manual_is_multiple_of`) across unrelated crates, which is out of scope here. The upstream R1CS tests were not run: the bulletproofs `yoloproofs` feature is unused by Mininet and does not compile upstream.
+
+**Failure point:** this is a port, not an audit. The vendored copies are unaudited and must not drift from upstream unnoticed: a security fix released upstream no longer arrives through `cargo update` for these two crates. The dalek 5.x line itself has had a short time in the field. The test vectors prove behavior parity on the covered paths, not constant-time behavior or absence of new defects.
+
+**Required follow-up:** drop `third_party/` and the `[patch.crates-io]` entries once upstream frost-ristretto255 and bulletproofs publish 5.x-compatible releases; re-diff the copies against the registry sources on every upstream bump; fold both copies into the external audit scope (#72, #93).
+
+**Supersedes / superseded by:** supersedes D-0560 (its `deny.toml` ignore is removed); nothing superseding.

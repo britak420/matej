@@ -15,8 +15,8 @@ publish = false
 # reproduce.
 # Current default signature suite (RFC 8032); enable zeroize so dalek scrubs
 # secret material on drop.
-ed25519-dalek = { version = "2", features = ["zeroize"] }
-x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] } # DH for Noise-style sessions
+ed25519-dalek = { version = "3", features = ["zeroize"] }
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] } # DH for Noise-style sessions
 chacha20poly1305 = "0.10" # AEAD for encrypted bearer sessions
 hkdf = "0.12"         # HKDF-SHA256 for Noise-style key derivation
 zeroize = "1"         # best-effort scrubbing of local secret buffers

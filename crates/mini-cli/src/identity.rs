@@ -346,7 +346,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn hex_decode(s: &str) -> Result<Vec<u8>, CliError> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err(CliError::Usage("hex input has odd length".into()));
     }
     let digit = |b: u8| match b {

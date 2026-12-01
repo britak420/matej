@@ -106,7 +106,12 @@ members = [
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.83"
+# Declared floor. The pinned toolchain (rust-toolchain.toml) is what builds
+# here; this value must not claim a lower floor than the locked dependencies
+# need. `sha2` 0.11, pulled in by ed25519-dalek 3 (D-0561), needs 1.88, so
+# "1.83" was inaccurate. mini-build-runner-wasmtime declares its own higher
+# floor (1.95) for the wasmtime/cranelift stack.
+rust-version = "1.88"
 license = "CC0-1.0"
 repository = "https://github.com/mininet-labs/Mininet"
 authors = ["The Mininet contributors"]
@@ -154,3 +159,10 @@ opt-level = 3
 # basic-toml parser without changing the mobile binding generator API.
 [patch.crates-io]
 askama_derive = { path = "vendor/askama_derive" }
+
+# D-0561: carried in-tree copies of the two crates that pin
+# curve25519-dalek 4.x, retargeted to 5.x so the tree no longer carries the
+# RUSTSEC-2026-0620 version. See third_party/README.md for exactly what
+# differs from the published releases.
+frost-ristretto255 = { path = "third_party/frost-ristretto255" }
+bulletproofs = { path = "third_party/bulletproofs" }
