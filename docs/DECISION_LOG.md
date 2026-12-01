@@ -26776,3 +26776,20 @@ retirement; fuzz targets; a multiprocess partition test.
 **Required follow-up:** #338 (outage itinerary and wiring `mini-bootstrap-state`); Android coverage check.
 
 **Supersedes / superseded by:** none.
+
+
+### D-0558 — Governance and release link reads are centralized in one module, with a conformance test for the retrieval selector  ·  *Accepted*
+
+**Decision:** Add `crates/mini-forge/src/links.rs`, the one place that reads object links for governance resolution, release verification, the release transparency log and release retrieval. Each read is a named accessor with its rule stated in its doc comment: `release::{project, commit, artifact}`, `pr::{project, base, head}` and `chain::{prev, pr}` read the first link of the relation; `chain::{extends, in_project}` and `release::claims_project` ask whether any link names a target; `exactly_one` demands a single link (the strict proposal parser). Every inline `links.iter().find/any` in `governance.rs`, `lib.rs` and `release.rs` is replaced by the matching accessor. The change is behavior-preserving: each accessor is exactly the expression it replaced, pinned by a differential test over every first/repeated/absent link shape, and the full `mini-forge` suite passes unchanged. A test-only table, `links::SEMANTICS`, lists which rule each relation follows, and a retrieval test fails if any forward edge in the selector's tables (`RELEASE_EDGES`, `PR_EDGES`, `CHAIN_EDGES`) is read differently from the verifiers.
+
+**Reason:** The release-retrieval selector has to offer exactly the objects the verifiers read, and each review round found another place where the selector's link rule differed from a verifier's (first link versus any link versus exactly one), because the rules were spelled inline at about fourteen sites. Naming the reads in one module makes a rule difference visible and testable. One real difference is now documented rather than accidental: the release transparency log lists a release that names the project in *any* `project` link, while governed verification binds a release to its *first* `project` link.
+
+**Constitutional impact:** none. No verification rule changed, no Tier-F row touched, no dependency edge added (the module reads links only; it checks no signature, authorship, quorum or canonicality). Voice/value wall (P1) unaffected.
+
+**Implementation status:** shipped. `links.rs` plus replacement of every inline link read in `governance.rs`, `lib.rs` and `release.rs`. The retrieval selector reads the project through the accessors and its edge tables are checked against `SEMANTICS`; its generic edge walk still scans links by relation name, driven by those tables.
+
+**Failure point:** the conformance test covers the selector's forward edge tables and the relations in `SEMANTICS`; it does not prove the *reverse*-index admission rules (attestations, approvals, chain successors) match a verifier, which are still reviewed by hand and by the selector's own tests. A new verifier that scans links inline would bypass the module; nothing enforces that beyond review. Unaudited.
+
+**Required follow-up:** derive the selector's reverse admission rules from the same table, and add a lint or test that rejects inline link scans for governance relations; #435 (single-peer completeness) and #436 (client memory) are unchanged.
+
+**Supersedes / superseded by:** none.
