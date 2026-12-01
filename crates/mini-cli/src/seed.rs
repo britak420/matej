@@ -928,7 +928,7 @@ fn fetch(
     )
 }
 fn decode_hex(s: &str) -> Result<Vec<u8>> {
-    if s.len() > 8192 || s.len() % 2 != 0 || !s.is_ascii() {
+    if s.len() > 8192 || !s.len().is_multiple_of(2) || !s.is_ascii() {
         return Err(err("invalid hex"));
     }
     (0..s.len())

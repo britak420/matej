@@ -496,7 +496,7 @@ fn hex_decode_8(value: &str) -> Result<[u8; 8]> {
 }
 
 fn hex_decode(value: &str) -> Result<Vec<u8>> {
-    if value.len() % 2 != 0 {
+    if !value.len().is_multiple_of(2) {
         return Err(MessagingError::InvalidInvite);
     }
     let mut decoded = Vec::with_capacity(value.len() / 2);

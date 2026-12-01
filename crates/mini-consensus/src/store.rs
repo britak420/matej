@@ -489,7 +489,10 @@ impl ConsensusArchive {
         }
 
         let distance = last.header.height.saturating_sub(snapshot_height);
-        let snapshot = if last.header.height % self.config.snapshot_interval == 0
+        let snapshot = if last
+            .header
+            .height
+            .is_multiple_of(self.config.snapshot_interval)
             || distance >= self.config.max_suffix_blocks as u64
             || suffix_bytes >= MAX_ARCHIVE_SUFFIX_BYTES
         {
