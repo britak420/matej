@@ -424,6 +424,20 @@ fn ingest_objects<B: Backend>(
             Err(_) => report.invalid += 1,
         }
     }
+    // The encoded copies are no longer needed once decoded.
+    drop(received_bytes);
+    ingest_decoded(store, cache, decoded, report)
+}
+
+/// The verify-before-insert half of ingest, for objects that are already
+/// decoded and filtered to what was asked for. `report` carries the counts
+/// from the decode step (received, unsolicited, invalid).
+fn ingest_decoded<B: Backend>(
+    store: &mut Store<B>,
+    cache: &mut KelCache,
+    decoded: Vec<Object>,
+    mut report: IngestReport,
+) -> Result<IngestReport> {
     let mut deferred: Vec<&Object> = Vec::new();
     let mut carriers_seen = 0usize;
     for obj in decoded
@@ -647,7 +661,7 @@ pub fn request_retrieval<B: Backend>(
 /// Closure check applied by [`request_retrieval_checked`] to the objects a
 /// responder actually sent: it returns the ids those objects justify as the
 /// requested closure (for a release, the same selector the server runs).
-pub type ClosureCheck<'a> = &'a dyn Fn(Vec<Object>) -> Result<Vec<ObjectId>>;
+pub type ClosureCheck<'a> = &'a dyn Fn(&[Object]) -> Result<Vec<ObjectId>>;
 
 /// Like [`request_retrieval`], but the responder's advertised id list is not
 /// trusted as the allow-list: when `check` is given, the closure it derives
@@ -695,27 +709,38 @@ pub fn request_retrieval_checked<B: Backend>(
     // selector bug or a malicious client tries to alter the exchange.
     send(bearer, chan, &Msg::Want(selected.clone()))?;
 
-    let mut received_bytes = Vec::new();
+    // Decode each body as it arrives and drop its encoded bytes at once, so
+    // the client never holds both an encoded and a decoded copy of the whole
+    // closure: peak memory is about the decoded set, not twice the budget.
+    let selected_set: std::collections::BTreeSet<&str> =
+        selected.iter().map(String::as_str).collect();
+    let mut report = IngestReport::default();
+    let mut decoded: Vec<Object> = Vec::new();
     let mut budget = RETRIEVAL_BYTE_BUDGET;
     loop {
         match recv(bearer, chan)? {
             Msg::Objects(objects) if objects.is_empty() => break,
             Msg::Objects(objects) => {
-                for object in objects {
+                for bytes in objects {
                     // A real object is never empty, and the responder was
                     // asked for exactly `selected`, so it can send no more
                     // bodies than that: empty or surplus bodies cost no byte
                     // budget and would otherwise be buffered without bound.
-                    if object.is_empty() {
+                    if bytes.is_empty() {
                         return Err(SyncError::Protocol);
                     }
-                    if received_bytes.len() >= selected.len() {
+                    if report.received >= selected.len() {
                         return Err(SyncError::LimitExceeded);
                     }
                     budget = budget
-                        .checked_sub(object.len())
+                        .checked_sub(bytes.len())
                         .ok_or(SyncError::LimitExceeded)?;
-                    received_bytes.push(object);
+                    report.received += 1;
+                    match Object::from_bytes(&bytes) {
+                        Ok(o) if selected_set.contains(o.id().as_str()) => decoded.push(o),
+                        Ok(_) => report.unsolicited += 1,
+                        Err(_) => report.invalid += 1,
+                    }
                 }
             }
             _ => return Err(SyncError::Protocol),
@@ -726,34 +751,31 @@ pub fn request_retrieval_checked<B: Backend>(
     // selected id must actually have arrived as a decodable object. A server
     // that advertises a closure and then ends the stream early (or substitutes
     // junk for a member) must not leave a partial closure behind.
-    let arrived: std::collections::BTreeSet<String> = received_bytes
-        .iter()
-        .filter_map(|bytes| Object::from_bytes(bytes).ok())
-        .map(|object| object.id().as_str().to_string())
-        .collect();
-    if selected.iter().any(|id| !arrived.contains(id)) {
+    let arrived: std::collections::BTreeSet<&str> =
+        decoded.iter().map(|object| object.id().as_str()).collect();
+    if selected.iter().any(|id| !arrived.contains(id.as_str())) {
         return Err(SyncError::RetrievalIncomplete);
     }
+    drop(arrived);
 
     if let Some(check) = check {
-        // Only objects the responder advertised take part; anything else is
-        // dropped by ingest anyway.
-        let decoded: Vec<Object> = received_bytes
-            .iter()
-            .filter_map(|bytes| Object::from_bytes(bytes).ok())
-            .filter(|object| selected.iter().any(|id| id == object.id().as_str()))
-            .collect();
-        let derived: std::collections::BTreeSet<String> = check(decoded)?
+        // `decoded` holds only objects the responder advertised; the check
+        // borrows them, so nothing is copied.
+        let derived: std::collections::BTreeSet<String> = check(&decoded)?
             .iter()
             .map(|id| id.as_str().to_string())
             .collect();
-        let advertised: std::collections::BTreeSet<String> = selected.iter().cloned().collect();
-        if derived != advertised {
+        if derived
+            != selected
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<String>>()
+        {
             return Err(SyncError::RetrievalIncomplete);
         }
     }
 
-    let ingest = ingest_objects(store, cache, received_bytes, &selected)?;
+    let ingest = ingest_decoded(store, cache, decoded, report)?;
     Ok(RetrievalReport {
         requested: seeds.len(),
         selected: selected.len(),
@@ -1336,7 +1358,7 @@ mod retrieval_ingest_tests {
         let mut cache = trusting(&root, &device);
         // The closure derived from what was received is just the seed.
         let seed = wanted.id().clone();
-        let check = move |_: Vec<Object>| Ok(vec![seed.clone()]);
+        let check = move |_: &[Object]| Ok(vec![seed.clone()]);
         let result = request_retrieval_checked(
             &mut client,
             &mut client_channel,

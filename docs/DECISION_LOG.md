@@ -26793,3 +26793,20 @@ retirement; fuzz targets; a multiprocess partition test.
 **Required follow-up:** derive the selector's reverse admission rules from the same table, and add a lint or test that rejects inline link scans for governance relations; #435 (single-peer completeness) and #436 (client memory) are unchanged.
 
 **Supersedes / superseded by:** none.
+
+
+### D-0559 — The release-retrieval client holds one decoded copy of the closure, not two (issue #436)  ·  *Accepted*
+
+**Decision:** `mini_sync::request_retrieval` and `request_retrieval_checked` now decode each response body as it arrives and drop its encoded bytes at once, instead of buffering every encoded body and then decoding them again. The closure check (`ClosureCheck`) now borrows the decoded objects (`&[Object]`) instead of consuming a copy, `mini_forge::release_closure_from_objects` indexes them by reference, and ingest runs on the already-decoded objects through a new `ingest_decoded` (the verify-before-insert half of `ingest_objects`, which now calls it). The byte budget, empty/surplus-body refusal, incomplete-transfer check, advertised-equals-derived closure check and verify-before-insert behavior are unchanged.
+
+**Reason:** D-0556 recorded that client peak memory was about twice the retrieval byte budget (received bytes plus a decoded set), so a protocol-compliant large release near the 512 MiB budget could use about 1 GiB. Decoding on arrival removes the encoded copy.
+
+**Constitutional impact:** none. No verification rule changed and no authority was added; no Tier-F row touched; no dependency edge added.
+
+**Implementation status:** shipped, with the existing `mini-sync` retrieval tests (incomplete transfer, empty and surplus bodies, unrelated advertised ids, unsolicited, tampered, untrusted author) and `network_sync_release` passing unchanged.
+
+**Failure point:** this is a memory *design* change, not a measured one: peak memory is now about the decoded set plus a hash index and one in-flight body, which is expected to be near the byte budget rather than twice it, but no allocation measurement was run. A decoded object can be larger than its encoded bytes. The 4096-object cap and the 512 MiB budget are still the only bounds. The generic `request_retrieval` (media sync, search federation) shares the new receive path.
+
+**Required follow-up:** an allocation-measuring test if peak memory ever needs to be a promised bound; #435 (single-peer completeness) is unchanged.
+
+**Supersedes / superseded by:** supersedes only D-0556's statement that peak client memory is about twice the retrieval byte budget; the rest of D-0556 stands. None superseding.

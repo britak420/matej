@@ -3,7 +3,7 @@
     "crates": 96,
     "files": 1314,
     "headings": 4377,
-    "rust_symbols": 15928
+    "rust_symbols": 15929
   },
   "crates": {
     "askama_derive": {
@@ -1949,7 +1949,7 @@
       ],
       "lines": 523,
       "path": "README.md",
-      "sha256": "b6f09e645727171ed98b15328011520b2c783c99d26f757a828275e6240d06fb",
+      "sha256": "8b61efa84cc12dcf7b956ff5a517f40952a072d79f9c3ad5178252c5efa09824",
       "symbols": [],
       "title": "Mininet"
     },
@@ -27230,7 +27230,7 @@
       "title": "use std::fs;"
     },
     {
-      "bytes": 21188,
+      "bytes": 21186,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
@@ -27261,7 +27261,7 @@
       ],
       "lines": 519,
       "path": "crates/mini-cli/src/sync.rs",
-      "sha256": "02d4bf6525b60fb96c0244a3f8361da7025222271f9a6afe9126cb7a2fa02939",
+      "sha256": "628dfcc37736e28ef0504fee1af0987195f19394c95d852f41e379b3d5be0579",
       "symbols": [
         {
           "kind": "fn",
@@ -56767,7 +56767,7 @@
       "title": "use crate::links;"
     },
     {
-      "bytes": 48770,
+      "bytes": 48786,
       "group": "crate:mini-forge",
       "headings": [],
       "keywords": [
@@ -56780,25 +56780,25 @@
         "objects",
         "hashmap",
         "mini_objects",
-        "vec",
+        "objecttype",
         "objectsource",
         "linking",
         "cow",
-        "objecttype",
+        "vec",
         "named",
         "retrieval",
         "closure",
         "links",
         "peer",
-        "store",
         "const",
         "by_id",
         "incoming",
-        "clone"
+        "clone",
+        "received"
       ],
-      "lines": 1312,
+      "lines": 1313,
       "path": "crates/mini-forge/src/retrieval.rs",
-      "sha256": "908cf91ca935a23f79baa6a07beab62e52967ea9d89d6bffab6b4fe518c1ff65",
+      "sha256": "ee81088bb7ace73a32210bb33f8949ea6cdbde98586741333bde95dfaf4b7039",
       "symbols": [
         {
           "kind": "const",
@@ -56807,287 +56807,287 @@
         },
         {
           "kind": "fn",
-          "line": 40,
+          "line": 39,
           "name": "release_closure_from_objects"
         },
         {
           "kind": "trait",
-          "line": 63,
+          "line": 62,
           "name": "ObjectSource"
+        },
+        {
+          "kind": "fn",
+          "line": 63,
+          "name": "object"
         },
         {
           "kind": "fn",
           "line": 64,
-          "name": "object"
-        },
-        {
-          "kind": "fn",
-          "line": 65,
           "name": "linking"
         },
         {
           "kind": "impl",
-          "line": 68,
+          "line": 67,
           "name": "ObjectSource"
         },
         {
           "kind": "fn",
-          "line": 69,
+          "line": 68,
           "name": "object"
         },
         {
           "kind": "fn",
-          "line": 72,
+          "line": 71,
           "name": "linking"
         },
         {
           "kind": "struct",
-          "line": 77,
+          "line": 76,
           "name": "Received"
         },
         {
           "kind": "impl",
-          "line": 82,
+          "line": 81,
           "name": "ObjectSource"
         },
         {
           "kind": "fn",
-          "line": 83,
+          "line": 82,
           "name": "object"
         },
         {
           "kind": "fn",
-          "line": 89,
+          "line": 88,
           "name": "linking"
         },
         {
           "kind": "enum",
-          "line": 96,
+          "line": 95,
           "name": "Kind"
         },
         {
           "kind": "impl",
-          "line": 103,
+          "line": 102,
           "name": "Kind"
         },
         {
           "kind": "fn",
-          "line": 104,
+          "line": 103,
           "name": "matches"
         },
         {
           "kind": "enum",
-          "line": 119,
+          "line": 118,
           "name": "Mode"
         },
         {
           "kind": "struct",
-          "line": 127,
+          "line": 126,
           "name": "Forward"
         },
         {
           "kind": "const",
-          "line": 133,
+          "line": 132,
           "name": "PROJECT"
         },
         {
           "kind": "const",
-          "line": 134,
+          "line": 133,
           "name": "PR"
         },
         {
           "kind": "const",
-          "line": 135,
+          "line": 134,
           "name": "CHAIN"
         },
         {
           "kind": "const",
-          "line": 136,
+          "line": 135,
           "name": "TREE"
         },
         {
           "kind": "fn",
-          "line": 138,
+          "line": 137,
           "name": "owner_is"
         },
         {
           "kind": "fn",
-          "line": 142,
+          "line": 141,
           "name": "one"
         },
         {
           "kind": "fn",
-          "line": 149,
+          "line": 148,
           "name": "first"
         },
         {
           "kind": "fn",
-          "line": 156,
+          "line": 155,
           "name": "many"
         },
         {
           "kind": "const",
-          "line": 166,
+          "line": 165,
           "name": "RELEASE_EDGES"
         },
         {
           "kind": "const",
-          "line": 173,
+          "line": 172,
           "name": "COMMIT_EDGES"
         },
         {
           "kind": "const",
-          "line": 175,
+          "line": 174,
           "name": "MANIFEST_EDGES"
         },
         {
           "kind": "const",
-          "line": 179,
+          "line": 178,
           "name": "TREE_DIR_KINDS"
         },
         {
           "kind": "const",
-          "line": 180,
+          "line": 179,
           "name": "TREE_FILE_KINDS"
         },
         {
           "kind": "const",
-          "line": 184,
+          "line": 183,
           "name": "PR_EDGES"
         },
         {
           "kind": "const",
-          "line": 193,
+          "line": 192,
           "name": "CHAIN_EDGES"
         },
         {
           "kind": "const",
-          "line": 196,
+          "line": 195,
           "name": "APPROVE_EDGES"
         },
         {
           "kind": "const",
-          "line": 199,
+          "line": 198,
           "name": "ATTEST_EDGES"
         },
         {
           "kind": "fn",
-          "line": 202,
+          "line": 201,
           "name": "forward_edges"
         },
         {
           "kind": "struct",
-          "line": 229,
+          "line": 228,
           "name": "Reverse"
         },
         {
           "kind": "const",
-          "line": 235,
+          "line": 234,
           "name": "REVERSE_EDGES"
         },
         {
           "kind": "fn",
-          "line": 281,
+          "line": 280,
           "name": "release_retrieval_ids"
         },
         {
           "kind": "fn",
-          "line": 288,
+          "line": 287,
           "name": "select_closure"
         },
         {
           "kind": "fn",
-          "line": 400,
+          "line": 399,
           "name": "in_project"
         },
         {
           "kind": "fn",
-          "line": 417,
+          "line": 416,
           "name": "enqueue"
         },
         {
           "kind": "mod",
-          "line": 435,
+          "line": 434,
           "name": "tests"
         },
         {
           "kind": "fn",
-          "line": 442,
+          "line": 441,
           "name": "identity"
         },
         {
           "kind": "fn",
-          "line": 456,
+          "line": 455,
           "name": "object"
         },
         {
           "kind": "fn",
-          "line": 470,
+          "line": 469,
           "name": "closure_includes_forward_and_verifier_reverse_edges_but_not_noise"
         },
         {
           "kind": "fn",
-          "line": 589,
+          "line": 588,
           "name": "approval_extra_reviewed_link_does_not_widen_closure"
         },
         {
           "kind": "fn",
-          "line": 632,
+          "line": 631,
           "name": "forward_targets_must_be_the_type_the_relation_means"
         },
         {
           "kind": "fn",
-          "line": 657,
+          "line": 656,
           "name": "reverse_candidates_are_admitted_by_type_but_their_forward_edges_stay_scoped"
         },
         {
           "kind": "fn",
-          "line": 734,
+          "line": 733,
           "name": "amendment_approvals_and_payload_tree_targets_are_in_the_closure"
         },
         {
           "kind": "fn",
-          "line": 808,
+          "line": 807,
           "name": "manifest_part_links_and_odd_relation_names_follow_the_verifier"
         },
         {
           "kind": "fn",
-          "line": 860,
+          "line": 859,
           "name": "closure_from_received_objects_matches_and_rejects_unrelated_extras"
         },
         {
           "kind": "fn",
-          "line": 893,
+          "line": 894,
           "name": "a_resolver_valid_chain_entry_with_a_repeated_project_link_is_offered"
         },
         {
           "kind": "fn",
-          "line": 936,
+          "line": 937,
           "name": "first_link_semantics_and_terminal_attestations_match_the_verifiers"
         },
         {
           "kind": "fn",
-          "line": 1026,
+          "line": 1027,
           "name": "verifier_unused_edges_and_non_resolver_chain_candidates_are_not_offered"
         },
         {
           "kind": "fn",
-          "line": 1130,
+          "line": 1131,
           "name": "ignored_prev_targets_and_malformed_candidates_do_not_widen_or_abort_retrieval"
         },
         {
           "kind": "fn",
-          "line": 1212,
+          "line": 1213,
           "name": "tree_entry_target_types_are_bound_to_the_directory_flag"
         },
         {
           "kind": "fn",
-          "line": 1271,
+          "line": 1272,
           "name": "selector_edge_modes_conform_to_the_verifiers_link_semantics"
         },
         {
           "kind": "fn",
-          "line": 1304,
+          "line": 1305,
           "name": "edge_mode_name"
         }
       ],
@@ -100220,7 +100220,7 @@
       "title": "use mini_bearer::{Bearer, Channel};"
     },
     {
-      "bytes": 53622,
+      "bytes": 54519,
       "group": "crate:mini-sync",
       "headings": [],
       "keywords": [
@@ -100249,9 +100249,9 @@
         "buf",
         "pull_byte_budget"
       ],
-      "lines": 1403,
+      "lines": 1425,
       "path": "crates/mini-sync/src/protocol.rs",
-      "sha256": "80d7c75b555e37df679ca8ad4183ce80c2cf6f3876ebb5d707a3f51ef732e854",
+      "sha256": "85d84f38201b697948e891bd290c0521474654736015a23649aac47b6a41454e",
       "symbols": [
         {
           "kind": "const",
@@ -100395,147 +100395,152 @@
         },
         {
           "kind": "fn",
-          "line": 485,
+          "line": 435,
+          "name": "ingest_decoded"
+        },
+        {
+          "kind": "fn",
+          "line": 499,
           "name": "serve_pull"
         },
         {
           "kind": "fn",
-          "line": 500,
+          "line": 514,
           "name": "serve_pull_mode"
         },
         {
           "kind": "fn",
-          "line": 637,
+          "line": 651,
           "name": "request_retrieval"
         },
         {
           "kind": "type",
-          "line": 650,
+          "line": 664,
           "name": "ClosureCheck"
         },
         {
           "kind": "fn",
-          "line": 658,
+          "line": 672,
           "name": "request_retrieval_checked"
         },
         {
           "kind": "fn",
-          "line": 768,
+          "line": 790,
           "name": "receive_retrieval_request"
         },
         {
           "kind": "fn",
-          "line": 789,
+          "line": 811,
           "name": "serve_retrieval"
         },
         {
           "kind": "fn",
-          "line": 839,
+          "line": 861,
           "name": "has_duplicate_strings"
         },
         {
           "kind": "mod",
-          "line": 847,
+          "line": 869,
           "name": "paged_tests"
         },
         {
           "kind": "fn",
-          "line": 853,
+          "line": 875,
           "name": "bound_offer_keeps_small_offers_untouched_and_carriers_first_when_truncating"
         },
         {
           "kind": "fn",
-          "line": 871,
+          "line": 893,
           "name": "bound_offer_rotates_so_repeated_sessions_cover_the_whole_store"
         },
         {
           "kind": "fn",
-          "line": 888,
+          "line": 910,
           "name": "paged_offer_rejects_duplicate_ids_across_pages"
         },
         {
           "kind": "fn",
-          "line": 937,
+          "line": 959,
           "name": "paged_inventory_skips_more_than_65536_already_present_ids"
         },
         {
           "kind": "fn",
-          "line": 998,
+          "line": 1020,
           "name": "paged_windows_persist_verified_progress_and_resume_to_completion"
         },
         {
           "kind": "mod",
-          "line": 1085,
+          "line": 1107,
           "name": "retrieval_ingest_tests"
         },
         {
           "kind": "fn",
-          "line": 1091,
+          "line": 1113,
           "name": "author"
         },
         {
           "kind": "fn",
-          "line": 1104,
+          "line": 1126,
           "name": "post"
         },
         {
           "kind": "fn",
-          "line": 1113,
+          "line": 1135,
           "name": "trusting"
         },
         {
           "kind": "fn",
-          "line": 1121,
+          "line": 1143,
           "name": "an_object_outside_the_allow_list_is_dropped_before_decoding_into_the_store"
         },
         {
           "kind": "fn",
-          "line": 1142,
+          "line": 1164,
           "name": "tampered_bytes_never_reach_the_store"
         },
         {
           "kind": "fn",
-          "line": 1164,
+          "line": 1186,
           "name": "an_author_the_client_never_trusted_is_refused_even_when_the_object_was_asked_for"
         },
         {
           "kind": "fn",
-          "line": 1182,
+          "line": 1204,
           "name": "garbage_bytes_are_counted_invalid_and_never_panic"
         },
         {
           "kind": "fn",
-          "line": 1199,
+          "line": 1221,
           "name": "wired"
         },
         {
           "kind": "fn",
-          "line": 1212,
+          "line": 1234,
           "name": "ids"
         },
         {
           "kind": "fn",
-          "line": 1224,
+          "line": 1246,
           "name": "the_client_refuses_to_ask_for_more_than_the_one_shot_bound"
         },
         {
           "kind": "fn",
-          "line": 1239,
+          "line": 1261,
           "name": "the_responder_refuses_a_request_over_the_bound_and_a_duplicate_request"
         },
         {
           "kind": "fn",
-          "line": 1267,
+          "line": 1289,
           "name": "empty_and_surplus_response_bodies_are_refused_and_store_nothing"
         },
         {
           "kind": "fn",
-          "line": 1307,
+          "line": 1329,
           "name": "a_checked_retrieval_refuses_a_responder_closure_with_unrelated_ids_and_stores_nothing"
         },
         {
           "kind": "fn",
-          "line": 1354,
+          "line": 1376,
           "name": "a_server_that_advertises_a_closure_and_ends_the_stream_early_leaves_nothing_behind"
         }
       ],
@@ -118011,7 +118016,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1637081,
+      "bytes": 1639380,
       "group": "docs",
       "headings": [
         {
@@ -118418,8 +118423,8 @@
       "keywords": [
         "accepted",
         "proposed",
-        "shipped",
         "issue",
+        "shipped",
         "real",
         "track",
         "android",
@@ -118430,9 +118435,9 @@
         "review",
         "phase",
         "batch",
+        "one",
         "design",
         "signed",
-        "one",
         "audit",
         "local",
         "release",
@@ -118441,9 +118446,9 @@
         "own",
         "decision"
       ],
-      "lines": 26796,
+      "lines": 26813,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "8333cd8685bb1a8fcdf4300dc8c2aa4f9fcf88c5023462477fd75554b35f364e",
+      "sha256": "61840a3de1d29dee0f495bd84da6be1f56b9c1eb7cf7f30bf6a1f2fc4831b860",
       "symbols": [],
       "title": "Decision Log"
     },

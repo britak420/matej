@@ -227,7 +227,7 @@ pub fn retrieve_release(
     // from the objects it actually sent, by the same selector the serving
     // side runs, must equal it exactly before anything is stored.
     let release = release_id.clone();
-    let check = move |objects: Vec<mini_objects::Object>| {
+    let check = move |objects: &[mini_objects::Object]| {
         mini_forge::release_closure_from_objects(objects, &release)
             .map_err(|_| mini_sync::SyncError::RetrievalIncomplete)
     };
