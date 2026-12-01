@@ -145126,7 +145126,7 @@
       "title": "Pinning the toolchain is part of moving toward reproducible builds (SPEC-11)."
     },
     {
-      "bytes": 3164,
+      "bytes": 3369,
       "group": "root",
       "headings": [
         {
@@ -145141,12 +145141,12 @@
         },
         {
           "level": 2,
-          "line": 42,
+          "line": 46,
           "text": "How this was checked, and what it does not show"
         },
         {
           "level": 2,
-          "line": 56,
+          "line": 60,
           "text": "Removing these copies"
         }
       ],
@@ -145166,19 +145166,19 @@
         "published",
         "depend",
         "frost-ristretto255",
+        "workspace",
         "digest",
         "group",
         "rand_core",
+        "yoloproofs",
         "in-tree",
         "d-0561",
         "differs",
-        "how",
-        "checked",
-        "does"
+        "how"
       ],
-      "lines": 62,
+      "lines": 66,
       "path": "third_party/README.md",
-      "sha256": "6a19b9c5499da32f4dccede7b8cef0bd075ce05e262fb26bea1abada8a88ec77",
+      "sha256": "2c2dda4260820a7b934c900184da7c1684922bcb49bafdd8607f0b1c11ea5209",
       "symbols": [],
       "title": "third_party \u2014 in-tree copies of upstream crates (D-0561)"
     },
@@ -146725,7 +146725,7 @@
       "title": "extern crate alloc;"
     },
     {
-      "bytes": 18710,
+      "bytes": 18795,
       "group": "root",
       "headings": [],
       "keywords": [
@@ -146754,9 +146754,9 @@
         "zip",
         "into_iter"
       ],
-      "lines": 553,
+      "lines": 554,
       "path": "third_party/bulletproofs/src/inner_product_proof.rs",
-      "sha256": "7d6c13ea490c4bf3d4da3f6674517af763e22413e37c570048536d45feeb379a",
+      "sha256": "c401f60caf559ec96bb6f350cdeca58b4b715123f34254b0aea92c291f2820bf",
       "symbols": [
         {
           "kind": "struct",
@@ -146785,57 +146785,57 @@
         },
         {
           "kind": "fn",
-          "line": 341,
+          "line": 342,
           "name": "to_bytes"
         },
         {
           "kind": "fn",
-          "line": 373,
+          "line": 374,
           "name": "from_bytes"
         },
         {
           "kind": "fn",
-          "line": 415,
+          "line": 416,
           "name": "inner_product"
         },
         {
           "kind": "mod",
-          "line": 427,
+          "line": 428,
           "name": "tests"
         },
         {
           "kind": "fn",
-          "line": 433,
+          "line": 434,
           "name": "test_helper_create"
         },
         {
           "kind": "fn",
-          "line": 512,
+          "line": 513,
           "name": "make_ipp_1"
         },
         {
           "kind": "fn",
-          "line": 517,
+          "line": 518,
           "name": "make_ipp_2"
         },
         {
           "kind": "fn",
-          "line": 522,
+          "line": 523,
           "name": "make_ipp_4"
         },
         {
           "kind": "fn",
-          "line": 527,
+          "line": 528,
           "name": "make_ipp_32"
         },
         {
           "kind": "fn",
-          "line": 532,
+          "line": 533,
           "name": "make_ipp_64"
         },
         {
           "kind": "fn",
-          "line": 537,
+          "line": 538,
           "name": "test_inner_product"
         }
       ],
@@ -148356,7 +148356,7 @@
       "title": "extern crate alloc;"
     },
     {
-      "bytes": 10556,
+      "bytes": 10552,
       "group": "root",
       "headings": [],
       "keywords": [
@@ -148387,7 +148387,7 @@
       ],
       "lines": 322,
       "path": "third_party/bulletproofs/src/range_proof/party.rs",
-      "sha256": "08cd1193dec6150808b8c559a8c341663a11cab8cee4d33999970ae1b8e2c0a6",
+      "sha256": "ae7000a0e486cf96ed0dad9ddbcb339d14db3df560ae90d771727b8b7e7302f4",
       "symbols": [
         {
           "kind": "struct",
@@ -148493,7 +148493,7 @@
       "title": "extern crate alloc;"
     },
     {
-      "bytes": 3038,
+      "bytes": 3293,
       "group": "root",
       "headings": [],
       "keywords": [
@@ -148522,9 +148522,9 @@
         "challenge_scalar",
         "prooferror"
       ],
-      "lines": 96,
+      "lines": 99,
       "path": "third_party/bulletproofs/src/transcript.rs",
-      "sha256": "95e3313038e591405381f6aed8d3c6a1532271a33fd90b3cc8af7a1a59a3ae6d",
+      "sha256": "08a972bdf69d2ab4aaf421a7c7af853016f50487c00d375b050a04f8893a025f",
       "symbols": [
         {
           "kind": "trait",
@@ -148543,87 +148543,87 @@
         },
         {
           "kind": "fn",
-          "line": 17,
+          "line": 18,
           "name": "r1cs_domain_sep"
         },
         {
           "kind": "fn",
-          "line": 20,
+          "line": 22,
           "name": "r1cs_1phase_domain_sep"
-        },
-        {
-          "kind": "fn",
-          "line": 23,
-          "name": "r1cs_2phase_domain_sep"
         },
         {
           "kind": "fn",
           "line": 26,
-          "name": "append_scalar"
-        },
-        {
-          "kind": "fn",
-          "line": 29,
-          "name": "append_point"
-        },
-        {
-          "kind": "fn",
-          "line": 33,
-          "name": "validate_and_append_point"
-        },
-        {
-          "kind": "fn",
-          "line": 40,
-          "name": "challenge_scalar"
-        },
-        {
-          "kind": "impl",
-          "line": 43,
-          "name": "TranscriptProtocol"
-        },
-        {
-          "kind": "fn",
-          "line": 44,
-          "name": "rangeproof_domain_sep"
-        },
-        {
-          "kind": "fn",
-          "line": 50,
-          "name": "innerproduct_domain_sep"
-        },
-        {
-          "kind": "fn",
-          "line": 55,
-          "name": "r1cs_domain_sep"
-        },
-        {
-          "kind": "fn",
-          "line": 59,
-          "name": "r1cs_1phase_domain_sep"
-        },
-        {
-          "kind": "fn",
-          "line": 63,
           "name": "r1cs_2phase_domain_sep"
         },
         {
           "kind": "fn",
-          "line": 67,
+          "line": 29,
           "name": "append_scalar"
         },
         {
           "kind": "fn",
-          "line": 71,
+          "line": 32,
           "name": "append_point"
         },
         {
           "kind": "fn",
-          "line": 75,
+          "line": 36,
           "name": "validate_and_append_point"
         },
         {
           "kind": "fn",
-          "line": 89,
+          "line": 43,
+          "name": "challenge_scalar"
+        },
+        {
+          "kind": "impl",
+          "line": 46,
+          "name": "TranscriptProtocol"
+        },
+        {
+          "kind": "fn",
+          "line": 47,
+          "name": "rangeproof_domain_sep"
+        },
+        {
+          "kind": "fn",
+          "line": 53,
+          "name": "innerproduct_domain_sep"
+        },
+        {
+          "kind": "fn",
+          "line": 58,
+          "name": "r1cs_domain_sep"
+        },
+        {
+          "kind": "fn",
+          "line": 62,
+          "name": "r1cs_1phase_domain_sep"
+        },
+        {
+          "kind": "fn",
+          "line": 66,
+          "name": "r1cs_2phase_domain_sep"
+        },
+        {
+          "kind": "fn",
+          "line": 70,
+          "name": "append_scalar"
+        },
+        {
+          "kind": "fn",
+          "line": 74,
+          "name": "append_point"
+        },
+        {
+          "kind": "fn",
+          "line": 78,
+          "name": "validate_and_append_point"
+        },
+        {
+          "kind": "fn",
+          "line": 92,
           "name": "challenge_scalar"
         }
       ],

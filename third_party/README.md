@@ -34,6 +34,10 @@ Exact diffs against the pristine registry sources are in `patches/`
   `Group::is_identity() -> Choice` checks → `IsIdentity::is_identity() ->
   bool` (same predicate, verification logic unchanged).
 
+* **Lints** — one `let mut` removed and `#[allow(dead_code)]` added to
+  four items only used by the unsupported `yoloproofs` feature, so the
+  copy builds under the workspace's `-D warnings` CI flags.
+
 No algorithm, constant, transcript label or wire format was changed. The
 bulletproofs `yoloproofs` (R1CS) feature is not used by Mininet and was
 already uncompilable upstream (`CtOption::ok_or`); it is untouched and not

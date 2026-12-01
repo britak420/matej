@@ -14,12 +14,15 @@ pub trait TranscriptProtocol {
     fn innerproduct_domain_sep(&mut self, n: u64);
 
     /// Append a domain separator for a constraint system.
+    #[allow(dead_code)] // Mininet: only used by the unsupported yoloproofs feature.
     fn r1cs_domain_sep(&mut self);
 
     /// Commit a domain separator for a CS without randomized constraints.
+    #[allow(dead_code)] // Mininet: only used by the unsupported yoloproofs feature.
     fn r1cs_1phase_domain_sep(&mut self);
 
     /// Commit a domain separator for a CS with randomized constraints.
+    #[allow(dead_code)] // Mininet: only used by the unsupported yoloproofs feature.
     fn r1cs_2phase_domain_sep(&mut self);
 
     /// Append a `scalar` with the given `label`.
