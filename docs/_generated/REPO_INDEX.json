@@ -1949,7 +1949,7 @@
       ],
       "lines": 523,
       "path": "README.md",
-      "sha256": "8b61efa84cc12dcf7b956ff5a517f40952a072d79f9c3ad5178252c5efa09824",
+      "sha256": "4edd813392567412785f2fe055c2b83b5c86d7a008c5be5e12d5310716263367",
       "symbols": [],
       "title": "Mininet"
     },
@@ -115076,7 +115076,7 @@
       "title": "use std::collections::HashMap;"
     },
     {
-      "bytes": 6852,
+      "bytes": 7828,
       "group": "root",
       "headings": [
         {
@@ -115146,104 +115146,104 @@
         },
         {
           "level": 1,
-          "line": 77,
+          "line": 90,
           "text": "Every license actually in use across this workspace's dependency graph"
         },
         {
           "level": 1,
-          "line": 78,
+          "line": 91,
           "text": "at the time of writing (mini-crypto/did-mini's curve25519-dalek stack,"
         },
         {
           "level": 1,
-          "line": 79,
+          "line": 92,
           "text": "mini-value's Bulletproofs machinery, and now Wasmtime's own tree via"
         },
         {
           "level": 1,
-          "line": 80,
+          "line": 93,
           "text": "mini-build-runner-wasmtime). CC0-1.0 is this workspace's own license"
         },
         {
           "level": 1,
-          "line": 81,
+          "line": 94,
           "text": "(see root Cargo.toml `[workspace.package]`)."
         },
         {
           "level": 1,
-          "line": 111,
+          "line": 124,
           "text": "`deny` would also flag every intra-workspace `path = \"../other-crate\"`"
         },
         {
           "level": 1,
-          "line": 112,
+          "line": 125,
           "text": "dependency in this repo, because a path dependency with no `version`"
         },
         {
           "level": 1,
-          "line": 113,
+          "line": 126,
           "text": "requirement is indistinguishable from a real `*` wildcard to cargo-deny"
         },
         {
           "level": 1,
-          "line": 114,
+          "line": 127,
           "text": "-- and every one of this workspace's ~45 crates depends on several"
         },
         {
           "level": 1,
-          "line": 115,
+          "line": 128,
           "text": "others that way. That is not the risk `wildcards` exists to catch (an"
         },
         {
           "level": 1,
-          "line": 116,
+          "line": 129,
           "text": "external crate resolvable to any past-or-future registry version); a"
         },
         {
           "level": 1,
-          "line": 117,
+          "line": 130,
           "text": "path dependency always resolves to the exact source at this exact git"
         },
         {
           "level": 1,
-          "line": 118,
+          "line": 131,
           "text": "commit. Genuine external wildcard requirements (a real supply-chain"
         },
         {
           "level": 1,
-          "line": 119,
+          "line": 132,
           "text": "risk) still surface here as warnings and should be caught in review."
         }
       ],
       "keywords": [
         "workspace",
         "dependency",
+        "cargo-deny",
         "own",
         "advisory",
-        "bulletproofs",
-        "cargo-deny",
+        "cargo",
         "tree",
         "graph",
-        "version",
-        "cargo",
-        "every",
-        "upgrade",
-        "its",
         "real",
-        "safe",
+        "version",
+        "upgrade",
         "heapless",
         "postcard",
-        "license",
-        "available",
-        "now",
-        "stack",
-        "mini-value",
+        "its",
+        "every",
+        "bulletproofs",
         "path",
-        "deny"
+        "exists",
+        "safe",
+        "deny",
+        "license",
+        "whole",
+        "against",
+        "available"
       ],
-      "lines": 127,
+      "lines": 140,
       "path": "deny.toml",
-      "sha256": "506411a63426119aacc57cd61f30d764fb2927a7eb3e0d2724bc3b43432f0b63",
+      "sha256": "c23e3c3482382de5e1726fea1d5e61d408c897e393470f3481718f0bd9b9e61c",
       "symbols": [],
       "title": "cargo-deny configuration (D-0069 dependency-governance requirement for"
     },
@@ -118016,7 +118016,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1639380,
+      "bytes": 1641498,
       "group": "docs",
       "headings": [
         {
@@ -118446,9 +118446,9 @@
         "own",
         "decision"
       ],
-      "lines": 26813,
+      "lines": 26830,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "61840a3de1d29dee0f495bd84da6be1f56b9c1eb7cf7f30bf6a1f2fc4831b860",
+      "sha256": "7f37d3d391881674458f48aa746273e73563a146ee8e7b7868564485b505ca56",
       "symbols": [],
       "title": "Decision Log"
     },
