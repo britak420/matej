@@ -106,7 +106,12 @@ members = [
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.83"
+# Declared floor. The pinned toolchain (rust-toolchain.toml) is what builds
+# here; this value must not claim a lower floor than the locked dependencies
+# need. The `sha2` 0.11 pulled in by ed25519-dalek 3 needs 1.88 (D-0561), and
+# the wasmtime/cranelift 48 stack needs 1.95, so the previous "1.83" was
+# already inaccurate and is corrected to the pinned toolchain's version.
+rust-version = "1.95"
 license = "CC0-1.0"
 repository = "https://github.com/mininet-labs/Mininet"
 authors = ["The Mininet contributors"]
