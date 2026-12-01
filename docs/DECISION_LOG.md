@@ -26793,3 +26793,37 @@ retirement; fuzz targets; a multiprocess partition test.
 **Required follow-up:** derive the selector's reverse admission rules from the same table, and add a lint or test that rejects inline link scans for governance relations; #435 (single-peer completeness) and #436 (client memory) are unchanged.
 
 **Supersedes / superseded by:** none.
+
+
+### D-0559 — The release-retrieval client holds one decoded copy of the closure, not two (issue #436)  ·  *Accepted*
+
+**Decision:** `mini_sync::request_retrieval` and `request_retrieval_checked` now decode each response body as it arrives and drop its encoded bytes at once, instead of buffering every encoded body and then decoding them again. The closure check (`ClosureCheck`) now borrows the decoded objects (`&[Object]`) instead of consuming a copy, `mini_forge::release_closure_from_objects` indexes them by reference, and ingest runs on the already-decoded objects through a new `ingest_decoded` (the verify-before-insert half of `ingest_objects`, which now calls it). The byte budget, empty/surplus-body refusal, incomplete-transfer check, advertised-equals-derived closure check and verify-before-insert behavior are unchanged.
+
+**Reason:** D-0556 recorded that client peak memory was about twice the retrieval byte budget (received bytes plus a decoded set), so a protocol-compliant large release near the 512 MiB budget could use about 1 GiB. Decoding on arrival removes the encoded copy.
+
+**Constitutional impact:** none. No verification rule changed and no authority was added; no Tier-F row touched; no dependency edge added.
+
+**Implementation status:** shipped, with the existing `mini-sync` retrieval tests (incomplete transfer, empty and surplus bodies, unrelated advertised ids, unsolicited, tampered, untrusted author) and `network_sync_release` passing unchanged.
+
+**Failure point:** this is a memory *design* change, not a measured one: peak memory is now about the decoded set plus a hash index and one in-flight body, which is expected to be near the byte budget rather than twice it, but no allocation measurement was run. A decoded object can be larger than its encoded bytes. The 4096-object cap and the 512 MiB budget are still the only bounds. The generic `request_retrieval` (media sync, search federation) shares the new receive path.
+
+**Required follow-up:** an allocation-measuring test if peak memory ever needs to be a promised bound; #435 (single-peer completeness) is unchanged.
+
+**Supersedes / superseded by:** supersedes only D-0556's statement that peak client memory is about twice the retrieval byte budget; the rest of D-0556 stands. None superseding.
+
+
+### D-0560 — Reasoned cargo-deny ignore for RUSTSEC-2026-0620 (curve25519-dalek AVX-512 backend)  ·  *Accepted*
+
+**Decision:** Add RUSTSEC-2026-0620 to the `deny.toml` advisory ignore list with a stated reason, instead of bumping `curve25519-dalek`. The advisory (published 2026-12-01) affects only the AVX-512 backend, which on the 4.x line we lock (4.1.3) exists only on nightly (`--cfg curve25519_dalek_backend="unstable_avx512"` or nightly runtime selection). This workspace pins a stable toolchain in `rust-toolchain.toml` and sets no backend cfg, `target-cpu=native` or AVX-512 target features (no `.cargo` config; no rustflags in the workflows).
+
+**Reason:** No patched 4.x release exists, and the fixed line (5.x) cannot be adopted here: `ed25519-dalek` 2.x, `x25519-dalek` 2.x, `bulletproofs` and `frost-ristretto255` all depend on 4.x. Leaving `dependency-deny` red would block unrelated PRs, including the already-reviewed #439, while the advisory does not apply to any build this repository produces.
+
+**Constitutional impact:** none. No frozen invariant or verification rule changed. The advisory touches signature verification correctness (a valid signature under an attacker-chosen key could appear invalid), so it is recorded rather than silently ignored; Directive 14 (simplicity) favors not forking a crypto dependency.
+
+**Implementation status:** `deny.toml` ignore with a dated explanation; no code or lockfile change. `cargo-deny` was not available in the authoring sandbox, so the check's pass is confirmed by CI, not locally.
+
+**Failure point:** this is a reachability argument, not an audit. A builder who compiles with an AVX-512 target feature, `target-cpu=native`, or a nightly toolchain and the unstable cfg would reintroduce the affected backend; nothing in the build forbids that today. External crypto audit (#72) remains open and gates value-bearing use.
+
+**Required follow-up:** remove the ignore when the dalek-based crates move to `curve25519-dalek` 5.x; consider a CI step that fails if rustflags or toolchain enable the AVX-512 backend.
+
+**Supersedes / superseded by:** none.
