@@ -25,7 +25,7 @@ path = "src/main.rs"
 # The canonical invariant is "no balance maps to governance or validator vote
 # weight". Keeping these graphs apart is how that is enforced in code; it is
 # not a reason to hide the money code from the person running it.
-curve25519-dalek = "4"
+curve25519-dalek = "5"
 did-mini = { path = "../did-mini" }
 mini-value = { path = "../mini-value" }
 mini-treasury = { path = "../mini-treasury" }

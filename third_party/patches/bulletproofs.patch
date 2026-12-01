@@ -1,0 +1,1099 @@
+diff -ruN bulletproofs/Cargo.toml b/bulletproofs/Cargo.toml
+--- a/bulletproofs/Cargo.toml	2026-12-01 19:15:47.886815884 +0000
++++ b/bulletproofs/Cargo.toml	2026-12-01 19:17:26.017653204 +0000
+@@ -31,30 +31,6 @@
+ license = "MIT"
+ repository = "https://github.com/zkcrypto/bulletproofs"
+ 
+-[[test]]
+-name = "range_proof"
+-
+-[[test]]
+-name = "r1cs"
+-required-features = ["yoloproofs"]
+-
+-[[bench]]
+-name = "range_proof"
+-harness = false
+-
+-[[bench]]
+-name = "generators"
+-harness = false
+-
+-[[bench]]
+-name = "r1cs"
+-harness = false
+-required-features = ["yoloproofs"]
+-
+-[[bench]]
+-name = "linear_proof"
+-harness = false
+-
+ [dependencies.byteorder]
+ version = "1"
+ default-features = false
+@@ -64,22 +40,13 @@
+ default-features = false
+ 
+ [dependencies.curve25519-dalek]
+-version = "4.1.1"
+-features = [
+-    "digest",
+-    "group",
+-    "rand_core",
+-    "serde",
+-]
++version = "5"
++features = ["serde"]
+ 
+ [dependencies.digest]
+ version = "0.10"
+ default-features = false
+ 
+-[dependencies.group]
+-version = "0.13"
+-default-features = false
+-
+ [dependencies.merlin]
+ version = "3"
+ default-features = false
+@@ -115,28 +82,6 @@
+ version = "1"
+ optional = true
+ 
+-[dev-dependencies.bincode]
+-version = "1"
+-
+-[dev-dependencies.criterion]
+-version = "0.3"
+-
+-[dev-dependencies.curve25519-dalek]
+-version = "4.1.1"
+-features = [
+-    "digest",
+-    "group",
+-    "legacy_compatibility",
+-    "rand_core",
+-    "serde",
+-]
+-
+-[dev-dependencies.hex]
+-version = "0.3"
+-
+-[dev-dependencies.rand_chacha]
+-version = "0.3"
+-
+ [features]
+ default = ["std"]
+ docs = ["nightly"]
+diff -ruN bulletproofs/benches/generators.rs b/bulletproofs/benches/generators.rs
+--- a/bulletproofs/benches/generators.rs	2026-12-01 19:15:47.886875344 +0000
++++ b/bulletproofs/benches/generators.rs	1970-01-01 00:00:00.000000000 +0000
+@@ -1,25 +0,0 @@
+-use bulletproofs::{BulletproofGens, PedersenGens};
+-
+-#[macro_use]
+-extern crate criterion;
+-use criterion::Criterion;
+-
+-fn pc_gens(c: &mut Criterion) {
+-    c.bench_function("PedersenGens::new", |b| b.iter(|| PedersenGens::default()));
+-}
+-
+-fn bp_gens(c: &mut Criterion) {
+-    c.bench_function_over_inputs(
+-        "BulletproofGens::new",
+-        |b, size| b.iter(|| BulletproofGens::new(*size, 1)),
+-        (0..10).map(|i| 2 << i),
+-    );
+-}
+-
+-criterion_group! {
+-    bp,
+-    bp_gens,
+-    pc_gens,
+-}
+-
+-criterion_main!(bp);
+diff -ruN bulletproofs/benches/linear_proof.rs b/bulletproofs/benches/linear_proof.rs
+--- a/bulletproofs/benches/linear_proof.rs	2026-12-01 19:15:47.886885929 +0000
++++ b/bulletproofs/benches/linear_proof.rs	1970-01-01 00:00:00.000000000 +0000
+@@ -1,172 +0,0 @@
+-#![allow(non_snake_case)]
+-
+-#[macro_use]
+-extern crate criterion;
+-use criterion::Criterion;
+-
+-extern crate bulletproofs;
+-extern crate curve25519_dalek;
+-extern crate merlin;
+-extern crate rand;
+-
+-use core::iter;
+-
+-use bulletproofs::LinearProof;
+-use bulletproofs::{BulletproofGens, PedersenGens};
+-use curve25519_dalek::ristretto::RistrettoPoint;
+-use curve25519_dalek::scalar::Scalar;
+-use curve25519_dalek::traits::VartimeMultiscalarMul;
+-use merlin::Transcript;
+-
+-/// Different linear proof vector lengths to try
+-static TEST_SIZES: [usize; 5] = [64, 128, 256, 512, 1024];
+-
+-fn create_linear_proof_helper(c: &mut Criterion) {
+-    c.bench_function_over_inputs(
+-        "linear proof creation",
+-        move |bench, n| {
+-            let mut rng = rand::thread_rng();
+-
+-            let bp_gens = BulletproofGens::new(*n, 1);
+-            // Calls `.G()` on generators, which should be a pub(crate) function only.
+-            // For now, make that function public so it can be accessed from benches.
+-            // We don't want to use bp_gens directly because we don't need the H generators.
+-            let G: Vec<RistrettoPoint> = bp_gens.share(0).G(*n).cloned().collect();
+-
+-            let pedersen_gens = PedersenGens::default();
+-            let F = pedersen_gens.B;
+-            let B = pedersen_gens.B_blinding;
+-
+-            // a and b are the vectors for which we want to prove c = <a,b>
+-            let a: Vec<_> = (0..*n).map(|_| Scalar::random(&mut rng)).collect();
+-            let b: Vec<_> = (0..*n).map(|_| Scalar::random(&mut rng)).collect();
+-
+-            let mut transcript = Transcript::new(b"LinearProofBenchmark");
+-
+-            // C = <a, G> + r * B + <a, b> * F
+-            let r = Scalar::random(&mut rng);
+-            let c = inner_product(&a, &b);
+-            let C = RistrettoPoint::vartime_multiscalar_mul(
+-                a.iter().chain(iter::once(&r)).chain(iter::once(&c)),
+-                G.iter().chain(iter::once(&B)).chain(iter::once(&F)),
+-            )
+-            .compress();
+-
+-            // Make linear proof
+-            bench.iter(|| {
+-                LinearProof::create(
+-                    &mut transcript,
+-                    &mut rng,
+-                    &C,
+-                    r,
+-                    a.clone(),
+-                    b.clone(),
+-                    G.clone(),
+-                    &F,
+-                    &B,
+-                )
+-                .unwrap();
+-            })
+-        },
+-        TEST_SIZES,
+-    );
+-}
+-
+-/// Copied from src/inner_product_proof.rs
+-/// Computes an inner product of two vectors
+-/// \\[
+-///    {\langle {\mathbf{a}}, {\mathbf{b}} \rangle} = \sum\_{i=0}^{n-1} a\_i \cdot b\_i.
+-/// \\]
+-/// Panics if the lengths of \\(\mathbf{a}\\) and \\(\mathbf{b}\\) are not equal.
+-fn inner_product(a: &[Scalar], b: &[Scalar]) -> Scalar {
+-    let mut out = Scalar::ZERO;
+-    if a.len() != b.len() {
+-        panic!("inner_product(a,b): lengths of vectors do not match");
+-    }
+-    for i in 0..a.len() {
+-        out += a[i] * b[i];
+-    }
+-    out
+-}
+-
+-criterion_group! {
+-    name = create_linear_proof;
+-    // Lower the sample size to run faster; larger shuffle sizes are
+-    // long so we're not microbenchmarking anyways.
+-    config = Criterion::default().sample_size(10);
+-    targets =
+-    create_linear_proof_helper,
+-}
+-
+-fn linear_verify(c: &mut Criterion) {
+-    c.bench_function_over_inputs(
+-        "linear proof verification",
+-        move |bench, n| {
+-            let bp_gens = BulletproofGens::new(*n, 1);
+-            let mut rng = rand::thread_rng();
+-
+-            // Calls `.G()` on generators, which should be a pub(crate) function only.
+-            // For now, make that function public so it can be accessed from benches.
+-            // We can't simply use bp_gens directly because we don't need the H generators.
+-            let G: Vec<RistrettoPoint> = bp_gens.share(0).G(*n).cloned().collect();
+-            let pedersen_gens = PedersenGens::default();
+-            let F = pedersen_gens.B;
+-            let B = pedersen_gens.B_blinding;
+-
+-            let b: Vec<_> = (0..*n).map(|_| Scalar::random(&mut rng)).collect();
+-
+-            // Generate the proof in its own scope to prevent reuse of
+-            // prover variables by the verifier
+-            let (proof, C) = {
+-                // a and b are the vectors for which we want to prove c = <a,b>
+-                let a: Vec<_> = (0..*n).map(|_| Scalar::random(&mut rng)).collect();
+-
+-                let mut transcript = Transcript::new(b"LinearProofBenchmark");
+-
+-                // C = <a, G> + r * B + <a, b> * F
+-                let r = Scalar::random(&mut rng);
+-                let c = inner_product(&a, &b);
+-                let C = RistrettoPoint::vartime_multiscalar_mul(
+-                    a.iter().chain(iter::once(&r)).chain(iter::once(&c)),
+-                    G.iter().chain(iter::once(&B)).chain(iter::once(&F)),
+-                )
+-                .compress();
+-
+-                let proof = LinearProof::create(
+-                    &mut transcript,
+-                    &mut rng,
+-                    &C,
+-                    r,
+-                    a.clone(),
+-                    b.clone(),
+-                    G.clone(),
+-                    &F,
+-                    &B,
+-                )
+-                .unwrap();
+-
+-                (proof, C)
+-            };
+-
+-            // Verify linear proof
+-            bench.iter(|| {
+-                let mut verifier_transcript = Transcript::new(b"LinearProofBenchmark");
+-                proof
+-                    .verify(&mut verifier_transcript, &C, &G, &F, &B, b.clone())
+-                    .unwrap();
+-            });
+-        },
+-        TEST_SIZES,
+-    );
+-}
+-
+-criterion_group! {
+-    name = verify_linear_proof;
+-    // Lower the sample size to run faster; larger shuffle sizes are
+-    // long so we're not microbenchmarking anyways.
+-    config = Criterion::default().sample_size(10);
+-    targets =
+-    linear_verify,
+-}
+-
+-criterion_main!(create_linear_proof, verify_linear_proof);
+diff -ruN bulletproofs/benches/r1cs.rs b/bulletproofs/benches/r1cs.rs
+--- a/bulletproofs/benches/r1cs.rs	2026-12-01 19:15:47.886896406 +0000
++++ b/bulletproofs/benches/r1cs.rs	1970-01-01 00:00:00.000000000 +0000
+@@ -1,260 +0,0 @@
+-#![allow(non_snake_case)]
+-
+-#[macro_use]
+-extern crate criterion;
+-use criterion::Criterion;
+-
+-// Code below copied from ../tests/r1cs.rs
+-//
+-// Ideally we wouldn't duplicate it, but AFAIK criterion requires a
+-// seperate benchmark harness, while the test code uses a different
+-// test harness, so I (hdevalence) just copied the code over.  It
+-// should not be edited here.  In the future it would be good if
+-// someone wants to figure a way to use #[path] attributes or
+-// something to avoid the duplication.
+-
+-extern crate bulletproofs;
+-extern crate curve25519_dalek;
+-extern crate merlin;
+-extern crate rand;
+-
+-use bulletproofs::r1cs::*;
+-use bulletproofs::{BulletproofGens, PedersenGens};
+-use curve25519_dalek::ristretto::CompressedRistretto;
+-use curve25519_dalek::scalar::Scalar;
+-use merlin::Transcript;
+-use rand::seq::SliceRandom;
+-use rand::Rng;
+-
+-// Shuffle gadget (documented in markdown file)
+-
+-/// A proof-of-shuffle.
+-struct ShuffleProof(R1CSProof);
+-
+-impl ShuffleProof {
+-    fn gadget<CS: RandomizableConstraintSystem>(
+-        cs: &mut CS,
+-        x: Vec<Variable>,
+-        y: Vec<Variable>,
+-    ) -> Result<(), R1CSError> {
+-        assert_eq!(x.len(), y.len());
+-        let k = x.len();
+-
+-        if k == 1 {
+-            cs.constrain(y[0] - x[0]);
+-            return Ok(());
+-        }
+-
+-        cs.specify_randomized_constraints(move |cs| {
+-            let z = cs.challenge_scalar(b"shuffle challenge");
+-
+-            // Make last x multiplier for i = k-1 and k-2
+-            let (_, _, last_mulx_out) = cs.multiply(x[k - 1] - z, x[k - 2] - z);
+-
+-            // Make multipliers for x from i == [0, k-3]
+-            let first_mulx_out = (0..k - 2).rev().fold(last_mulx_out, |prev_out, i| {
+-                let (_, _, o) = cs.multiply(prev_out.into(), x[i] - z);
+-                o
+-            });
+-
+-            // Make last y multiplier for i = k-1 and k-2
+-            let (_, _, last_muly_out) = cs.multiply(y[k - 1] - z, y[k - 2] - z);
+-
+-            // Make multipliers for y from i == [0, k-3]
+-            let first_muly_out = (0..k - 2).rev().fold(last_muly_out, |prev_out, i| {
+-                let (_, _, o) = cs.multiply(prev_out.into(), y[i] - z);
+-                o
+-            });
+-
+-            // Constrain last x mul output and last y mul output to be equal
+-            cs.constrain(first_mulx_out - first_muly_out);
+-
+-            Ok(())
+-        })
+-    }
+-}
+-
+-impl ShuffleProof {
+-    /// Attempt to construct a proof that `output` is a permutation of `input`.
+-    ///
+-    /// Returns a tuple `(proof, input_commitments || output_commitments)`.
+-    pub fn prove<'a, 'b>(
+-        pc_gens: &'b PedersenGens,
+-        bp_gens: &'b BulletproofGens,
+-        transcript: &'a mut Transcript,
+-        input: &[Scalar],
+-        output: &[Scalar],
+-    ) -> Result<
+-        (
+-            ShuffleProof,
+-            Vec<CompressedRistretto>,
+-            Vec<CompressedRistretto>,
+-        ),
+-        R1CSError,
+-    > {
+-        // Apply a domain separator with the shuffle parameters to the transcript
+-        // XXX should this be part of the gadget?
+-        let k = input.len();
+-        transcript.append_message(b"dom-sep", b"ShuffleProof");
+-        transcript.append_u64(b"k", k as u64);
+-
+-        let mut prover = Prover::new(&pc_gens, transcript);
+-
+-        // Construct blinding factors using an RNG.
+-        // Note: a non-example implementation would want to operate on existing commitments.
+-        let mut blinding_rng = rand::thread_rng();
+-
+-        let (input_commitments, input_vars): (Vec<_>, Vec<_>) = input
+-            .into_iter()
+-            .map(|v| prover.commit(*v, Scalar::random(&mut blinding_rng)))
+-            .unzip();
+-
+-        let (output_commitments, output_vars): (Vec<_>, Vec<_>) = output
+-            .into_iter()
+-            .map(|v| prover.commit(*v, Scalar::random(&mut blinding_rng)))
+-            .unzip();
+-
+-        ShuffleProof::gadget(&mut prover, input_vars, output_vars)?;
+-
+-        let proof = prover.prove(&bp_gens)?;
+-
+-        Ok((ShuffleProof(proof), input_commitments, output_commitments))
+-    }
+-}
+-
+-impl ShuffleProof {
+-    /// Attempt to verify a `ShuffleProof`.
+-    pub fn verify<'a, 'b>(
+-        &self,
+-        pc_gens: &'b PedersenGens,
+-        bp_gens: &'b BulletproofGens,
+-        transcript: &'a mut Transcript,
+-        input_commitments: &Vec<CompressedRistretto>,
+-        output_commitments: &Vec<CompressedRistretto>,
+-    ) -> Result<(), R1CSError> {
+-        // Apply a domain separator with the shuffle parameters to the transcript
+-        // XXX should this be part of the gadget?
+-        let k = input_commitments.len();
+-        transcript.append_message(b"dom-sep", b"ShuffleProof");
+-        transcript.append_u64(b"k", k as u64);
+-
+-        let mut verifier = Verifier::new(transcript);
+-
+-        let input_vars: Vec<_> = input_commitments
+-            .iter()
+-            .map(|V| verifier.commit(*V))
+-            .collect();
+-
+-        let output_vars: Vec<_> = output_commitments
+-            .iter()
+-            .map(|V| verifier.commit(*V))
+-            .collect();
+-
+-        ShuffleProof::gadget(&mut verifier, input_vars, output_vars)?;
+-
+-        verifier.verify(&self.0, &pc_gens, &bp_gens)
+-    }
+-}
+-
+-// End of copied code.
+-
+-/// Binary logarithm of maximum shuffle size.
+-const LG_MAX_SHUFFLE_SIZE: usize = 10;
+-/// Maximum shuffle size to benchmark.
+-const MAX_SHUFFLE_SIZE: usize = 1 << LG_MAX_SHUFFLE_SIZE;
+-
+-fn bench_kshuffle_prove(c: &mut Criterion) {
+-    // Construct Bulletproof generators externally
+-    let pc_gens = PedersenGens::default();
+-    let bp_gens = BulletproofGens::new(2 * MAX_SHUFFLE_SIZE, 1);
+-
+-    c.bench_function_over_inputs(
+-        "k-shuffle proof creation",
+-        move |b, k| {
+-            // Generate inputs and outputs to kshuffle
+-            let mut rng = rand::thread_rng();
+-            let (min, max) = (0u64, std::u64::MAX);
+-            let input: Vec<Scalar> = (0..*k)
+-                .map(|_| Scalar::from(rng.gen_range(min..max)))
+-                .collect();
+-            let mut output = input.clone();
+-            output.shuffle(&mut rand::thread_rng());
+-
+-            // Make kshuffle proof
+-            b.iter(|| {
+-                let mut prover_transcript = Transcript::new(b"ShuffleBenchmark");
+-                ShuffleProof::prove(&pc_gens, &bp_gens, &mut prover_transcript, &input, &output)
+-                    .unwrap();
+-            })
+-        },
+-        (1..=LG_MAX_SHUFFLE_SIZE)
+-            .map(|i| 1 << i)
+-            .collect::<Vec<_>>(),
+-    );
+-}
+-
+-criterion_group! {
+-    name = kshuffle_prove;
+-    // Lower the sample size to run faster; larger shuffle sizes are
+-    // long so we're not microbenchmarking anyways.
+-    config = Criterion::default().sample_size(10);
+-    targets =
+-    bench_kshuffle_prove,
+-}
+-
+-fn bench_kshuffle_verify(c: &mut Criterion) {
+-    // Construct Bulletproof generators externally
+-    let pc_gens = PedersenGens::default();
+-    let bp_gens = BulletproofGens::new(2 * MAX_SHUFFLE_SIZE, 1);
+-
+-    c.bench_function_over_inputs(
+-        "k-shuffle proof verification",
+-        move |b, k| {
+-            // Generate the proof in its own scope to prevent reuse of
+-            // prover variables by the verifier
+-            let (proof, input_commitments, output_commitments) = {
+-                // Generate inputs and outputs to kshuffle
+-                let mut rng = rand::thread_rng();
+-                let (min, max) = (0u64, std::u64::MAX);
+-                let input: Vec<Scalar> = (0..*k)
+-                    .map(|_| Scalar::from(rng.gen_range(min..max)))
+-                    .collect();
+-                let mut output = input.clone();
+-                output.shuffle(&mut rand::thread_rng());
+-
+-                let mut prover_transcript = Transcript::new(b"ShuffleBenchmark");
+-
+-                ShuffleProof::prove(&pc_gens, &bp_gens, &mut prover_transcript, &input, &output)
+-                    .unwrap()
+-            };
+-
+-            // Verify kshuffle proof
+-            b.iter(|| {
+-                let mut verifier_transcript = Transcript::new(b"ShuffleBenchmark");
+-                proof
+-                    .verify(
+-                        &pc_gens,
+-                        &bp_gens,
+-                        &mut verifier_transcript,
+-                        &input_commitments,
+-                        &output_commitments,
+-                    )
+-                    .unwrap();
+-            })
+-        },
+-        (1..=LG_MAX_SHUFFLE_SIZE)
+-            .map(|i| 1 << i)
+-            .collect::<Vec<_>>(),
+-    );
+-}
+-
+-criterion_group! {
+-    name = kshuffle_verify;
+-    // Lower the sample size to run faster; larger shuffle sizes are
+-    // long so we're not microbenchmarking anyways.
+-    config = Criterion::default().sample_size(10);
+-    targets =
+-    bench_kshuffle_verify,
+-}
+-
+-criterion_main!(kshuffle_prove, kshuffle_verify);
+diff -ruN bulletproofs/benches/range_proof.rs b/bulletproofs/benches/range_proof.rs
+--- a/bulletproofs/benches/range_proof.rs	2026-12-01 19:15:47.886912232 +0000
++++ b/bulletproofs/benches/range_proof.rs	1970-01-01 00:00:00.000000000 +0000
+@@ -1,138 +0,0 @@
+-#![allow(non_snake_case)]
+-#[macro_use]
+-extern crate criterion;
+-use criterion::Criterion;
+-
+-use rand;
+-use rand::Rng;
+-
+-use curve25519_dalek::scalar::Scalar;
+-
+-use merlin::Transcript;
+-
+-use bulletproofs::RangeProof;
+-use bulletproofs::{BulletproofGens, PedersenGens};
+-
+-static AGGREGATION_SIZES: [usize; 6] = [1, 2, 4, 8, 16, 32];
+-
+-fn create_aggregated_rangeproof_helper(n: usize, c: &mut Criterion) {
+-    let label = format!("Aggregated {}-bit rangeproof creation", n);
+-
+-    c.bench_function_over_inputs(
+-        &label,
+-        move |b, &&m| {
+-            let pc_gens = PedersenGens::default();
+-            let bp_gens = BulletproofGens::new(n, m);
+-            let mut rng = rand::thread_rng();
+-
+-            let (min, max) = (0u64, ((1u128 << n) - 1) as u64);
+-            let values: Vec<u64> = (0..m).map(|_| rng.gen_range(min..max)).collect();
+-            let blindings: Vec<Scalar> = (0..m).map(|_| Scalar::random(&mut rng)).collect();
+-
+-            b.iter(|| {
+-                // Each proof creation requires a clean transcript.
+-                let mut transcript = Transcript::new(b"AggregateRangeProofBenchmark");
+-
+-                RangeProof::prove_multiple(
+-                    &bp_gens,
+-                    &pc_gens,
+-                    &mut transcript,
+-                    &values,
+-                    &blindings,
+-                    n,
+-                )
+-            })
+-        },
+-        &AGGREGATION_SIZES,
+-    );
+-}
+-
+-fn create_aggregated_rangeproof_n_8(c: &mut Criterion) {
+-    create_aggregated_rangeproof_helper(8, c);
+-}
+-
+-fn create_aggregated_rangeproof_n_16(c: &mut Criterion) {
+-    create_aggregated_rangeproof_helper(16, c);
+-}
+-
+-fn create_aggregated_rangeproof_n_32(c: &mut Criterion) {
+-    create_aggregated_rangeproof_helper(32, c);
+-}
+-
+-fn create_aggregated_rangeproof_n_64(c: &mut Criterion) {
+-    create_aggregated_rangeproof_helper(64, c);
+-}
+-
+-fn verify_aggregated_rangeproof_helper(n: usize, c: &mut Criterion) {
+-    let label = format!("Aggregated {}-bit rangeproof verification", n);
+-
+-    c.bench_function_over_inputs(
+-        &label,
+-        move |b, &&m| {
+-            let pc_gens = PedersenGens::default();
+-            let bp_gens = BulletproofGens::new(n, m);
+-            let mut rng = rand::thread_rng();
+-
+-            let (min, max) = (0u64, ((1u128 << n) - 1) as u64);
+-            let values: Vec<u64> = (0..m).map(|_| rng.gen_range(min..max)).collect();
+-            let blindings: Vec<Scalar> = (0..m).map(|_| Scalar::random(&mut rng)).collect();
+-
+-            let mut transcript = Transcript::new(b"AggregateRangeProofBenchmark");
+-            let (proof, value_commitments) = RangeProof::prove_multiple(
+-                &bp_gens,
+-                &pc_gens,
+-                &mut transcript,
+-                &values,
+-                &blindings,
+-                n,
+-            )
+-            .unwrap();
+-
+-            b.iter(|| {
+-                // Each proof creation requires a clean transcript.
+-                let mut transcript = Transcript::new(b"AggregateRangeProofBenchmark");
+-
+-                proof.verify_multiple(&bp_gens, &pc_gens, &mut transcript, &value_commitments, n)
+-            });
+-        },
+-        &AGGREGATION_SIZES,
+-    );
+-}
+-
+-fn verify_aggregated_rangeproof_n_8(c: &mut Criterion) {
+-    verify_aggregated_rangeproof_helper(8, c);
+-}
+-
+-fn verify_aggregated_rangeproof_n_16(c: &mut Criterion) {
+-    verify_aggregated_rangeproof_helper(16, c);
+-}
+-
+-fn verify_aggregated_rangeproof_n_32(c: &mut Criterion) {
+-    verify_aggregated_rangeproof_helper(32, c);
+-}
+-
+-fn verify_aggregated_rangeproof_n_64(c: &mut Criterion) {
+-    verify_aggregated_rangeproof_helper(64, c);
+-}
+-
+-criterion_group! {
+-    name = create_rp;
+-    config = Criterion::default().sample_size(10);
+-    targets =
+-    create_aggregated_rangeproof_n_8,
+-    create_aggregated_rangeproof_n_16,
+-    create_aggregated_rangeproof_n_32,
+-    create_aggregated_rangeproof_n_64,
+-}
+-
+-criterion_group! {
+-    name = verify_rp;
+-    config = Criterion::default();
+-    targets =
+-    verify_aggregated_rangeproof_n_8,
+-    verify_aggregated_rangeproof_n_16,
+-    verify_aggregated_rangeproof_n_32,
+-    verify_aggregated_rangeproof_n_64,
+-}
+-
+-criterion_main!(create_rp, verify_rp);
+diff -ruN bulletproofs/src/generators.rs b/bulletproofs/src/generators.rs
+--- a/bulletproofs/src/generators.rs	2026-12-01 19:15:47.887503423 +0000
++++ b/bulletproofs/src/generators.rs	2026-12-01 19:17:26.000713356 +0000
+@@ -13,7 +13,7 @@
+ use curve25519_dalek::scalar::Scalar;
+ use curve25519_dalek::traits::MultiscalarMul;
+ use digest::{ExtendableOutput, Update, XofReader};
+-use sha3::{Sha3_512, Shake256, Shake256Reader};
++use sha3::{Shake256, Shake256Reader};
+ 
+ /// Represents a pair of base points for Pedersen commitments.
+ ///
+@@ -45,7 +45,7 @@
+     fn default() -> Self {
+         PedersenGens {
+             B: RISTRETTO_BASEPOINT_POINT,
+-            B_blinding: RistrettoPoint::hash_from_bytes::<Sha3_512>(
++            B_blinding: crate::util::hash_to_point_sha3_512(
+                 RISTRETTO_BASEPOINT_COMPRESSED.as_bytes(),
+             ),
+         }
+diff -ruN bulletproofs/src/inner_product_proof.rs b/bulletproofs/src/inner_product_proof.rs
+--- a/bulletproofs/src/inner_product_proof.rs	2026-12-01 19:15:47.887515456 +0000
++++ b/bulletproofs/src/inner_product_proof.rs	2026-12-01 19:17:26.001246206 +0000
+@@ -224,7 +224,7 @@
+         // 2. Compute 1/(u_k...u_1) and 1/u_k, ..., 1/u_1
+ 
+         let mut challenges_inv = challenges.clone();
+-        let allinv = Scalar::batch_invert(&mut challenges_inv);
++        let allinv = Scalar::invert_batch_alloc(&mut challenges_inv);
+ 
+         // 3. Compute u_i^2 and (1/u_i)^2
+ 
+@@ -439,17 +439,17 @@
+         let H: Vec<RistrettoPoint> = bp_gens.share(0).H(n).cloned().collect();
+ 
+         // Q would be determined upstream in the protocol, so we pick a random one.
+-        let Q = RistrettoPoint::hash_from_bytes::<Sha3_512>(b"test point");
++        let Q = crate::util::hash_to_point_sha3_512(b"test point");
+ 
+         // a and b are the vectors for which we want to prove c = <a,b>
+-        let a: Vec<_> = (0..n).map(|_| Scalar::random(&mut rng)).collect();
+-        let b: Vec<_> = (0..n).map(|_| Scalar::random(&mut rng)).collect();
++        let a: Vec<_> = (0..n).map(|_| crate::util::random_scalar(&mut rng)).collect();
++        let b: Vec<_> = (0..n).map(|_| crate::util::random_scalar(&mut rng)).collect();
+         let c = inner_product(&a, &b);
+ 
+         let G_factors: Vec<Scalar> = iter::repeat(Scalar::ONE).take(n).collect();
+ 
+         // y_inv is (the inverse of) a random challenge
+-        let y_inv = Scalar::random(&mut rng);
++        let y_inv = crate::util::random_scalar(&mut rng);
+         let H_factors: Vec<Scalar> = util::exp_iter(y_inv).take(n).collect();
+ 
+         // P would be determined upstream, but we need a correct P to check the proof.
+diff -ruN bulletproofs/src/linear_proof.rs b/bulletproofs/src/linear_proof.rs
+--- a/bulletproofs/src/linear_proof.rs	2026-12-01 19:15:47.887537571 +0000
++++ b/bulletproofs/src/linear_proof.rs	2026-12-01 19:17:26.002181508 +0000
+@@ -100,8 +100,8 @@
+             let c_L = inner_product(&a_L, &b_R);
+             let c_R = inner_product(&a_R, &b_L);
+ 
+-            let s_j = Scalar::random(rng);
+-            let t_j = Scalar::random(rng);
++            let s_j = crate::util::random_scalar(rng);
++            let t_j = crate::util::random_scalar(rng);
+ 
+             // L = a_L * G_R + s_j * B + c_L * F
+             let L = RistrettoPoint::vartime_multiscalar_mul(
+@@ -141,8 +141,8 @@
+             r = r + x_j * s_j + x_j_inv * t_j;
+         }
+ 
+-        let s_star = Scalar::random(rng);
+-        let t_star = Scalar::random(rng);
++        let s_star = crate::util::random_scalar(rng);
++        let t_star = crate::util::random_scalar(rng);
+         let S = (t_star * B + s_star * b[0] * F + s_star * G[0]).compress();
+         transcript.append_point(b"S", &S);
+ 
+@@ -282,7 +282,7 @@
+ 
+         // 3. Compute the challenge inverses: 1/x_k, ..., 1/x_1
+         let mut challenges_inv = challenges.clone();
+-        Scalar::batch_invert(&mut challenges_inv);
++        Scalar::invert_batch_alloc(&mut challenges_inv);
+ 
+         Ok((challenges, challenges_inv, b[0]))
+     }
+@@ -421,13 +421,13 @@
+ 
+         // a and b are the vectors for which we want to prove c = <a,b>
+         // a is a private vector, b is a public vector
+-        let a: Vec<_> = (0..n).map(|_| Scalar::random(&mut rng)).collect();
+-        let b: Vec<_> = (0..n).map(|_| Scalar::random(&mut rng)).collect();
++        let a: Vec<_> = (0..n).map(|_| crate::util::random_scalar(&mut rng)).collect();
++        let b: Vec<_> = (0..n).map(|_| crate::util::random_scalar(&mut rng)).collect();
+ 
+         let mut prover_transcript = Transcript::new(b"linearprooftest");
+ 
+         // C = <a, G> + r * B + <a, b> * F
+-        let r = Scalar::random(&mut rng);
++        let r = crate::util::random_scalar(&mut rng);
+         let c = inner_product(&a, &b);
+         let C = RistrettoPoint::vartime_multiscalar_mul(
+             a.iter().chain(iter::once(&r)).chain(iter::once(&c)),
+diff -ruN bulletproofs/src/r1cs/prover.rs b/bulletproofs/src/r1cs/prover.rs
+--- a/bulletproofs/src/r1cs/prover.rs	2026-12-01 19:15:47.887638618 +0000
++++ b/bulletproofs/src/r1cs/prover.rs	2026-12-01 19:17:26.004571590 +0000
+@@ -451,12 +451,12 @@
+         // We are performing a single-party circuit proof, so party index is 0.
+         let gens = bp_gens.share(0);
+ 
+-        let i_blinding1 = Scalar::random(&mut rng);
+-        let o_blinding1 = Scalar::random(&mut rng);
+-        let s_blinding1 = Scalar::random(&mut rng);
++        let i_blinding1 = crate::util::random_scalar(&mut rng);
++        let o_blinding1 = crate::util::random_scalar(&mut rng);
++        let s_blinding1 = crate::util::random_scalar(&mut rng);
+ 
+-        let mut s_L1: Vec<Scalar> = (0..n1).map(|_| Scalar::random(&mut rng)).collect();
+-        let mut s_R1: Vec<Scalar> = (0..n1).map(|_| Scalar::random(&mut rng)).collect();
++        let mut s_L1: Vec<Scalar> = (0..n1).map(|_| crate::util::random_scalar(&mut rng)).collect();
++        let mut s_R1: Vec<Scalar> = (0..n1).map(|_| crate::util::random_scalar(&mut rng)).collect();
+ 
+         // A_I = <a_L, G> + <a_R, H> + i_blinding * B_blinding
+         let A_I1 = RistrettoPoint::multiscalar_mul(
+@@ -513,16 +513,16 @@
+ 
+         let (i_blinding2, o_blinding2, s_blinding2) = if has_2nd_phase_commitments {
+             (
+-                Scalar::random(&mut rng),
+-                Scalar::random(&mut rng),
+-                Scalar::random(&mut rng),
++                crate::util::random_scalar(&mut rng),
++                crate::util::random_scalar(&mut rng),
++                crate::util::random_scalar(&mut rng),
+             )
+         } else {
+             (Scalar::ZERO, Scalar::ZERO, Scalar::ZERO)
+         };
+ 
+-        let mut s_L2: Vec<Scalar> = (0..n2).map(|_| Scalar::random(&mut rng)).collect();
+-        let mut s_R2: Vec<Scalar> = (0..n2).map(|_| Scalar::random(&mut rng)).collect();
++        let mut s_L2: Vec<Scalar> = (0..n2).map(|_| crate::util::random_scalar(&mut rng)).collect();
++        let mut s_R2: Vec<Scalar> = (0..n2).map(|_| crate::util::random_scalar(&mut rng)).collect();
+ 
+         let (A_I2, A_O2, S2) = if has_2nd_phase_commitments {
+             (
+@@ -609,11 +609,11 @@
+ 
+         let t_poly = util::VecPoly3::special_inner_product(&l_poly, &r_poly);
+ 
+-        let t_1_blinding = Scalar::random(&mut rng);
+-        let t_3_blinding = Scalar::random(&mut rng);
+-        let t_4_blinding = Scalar::random(&mut rng);
+-        let t_5_blinding = Scalar::random(&mut rng);
+-        let t_6_blinding = Scalar::random(&mut rng);
++        let t_1_blinding = crate::util::random_scalar(&mut rng);
++        let t_3_blinding = crate::util::random_scalar(&mut rng);
++        let t_4_blinding = crate::util::random_scalar(&mut rng);
++        let t_5_blinding = crate::util::random_scalar(&mut rng);
++        let t_6_blinding = crate::util::random_scalar(&mut rng);
+ 
+         let T_1 = self.pc_gens.commit(t_poly.t1, t_1_blinding).compress();
+         let T_3 = self.pc_gens.commit(t_poly.t3, t_3_blinding).compress();
+diff -ruN bulletproofs/src/r1cs/verifier.rs b/bulletproofs/src/r1cs/verifier.rs
+--- a/bulletproofs/src/r1cs/verifier.rs	2026-12-01 19:15:47.887656184 +0000
++++ b/bulletproofs/src/r1cs/verifier.rs	2026-12-01 19:17:26.004887824 +0000
+@@ -464,7 +464,7 @@
+             .borrow_mut()
+             .build_rng()
+             .finalize(&mut thread_rng());
+-        let r = Scalar::random(&mut rng);
++        let r = crate::util::random_scalar(&mut rng);
+ 
+         let xx = x * x;
+         let rxx = r * xx;
+diff -ruN bulletproofs/src/range_proof/messages.rs b/bulletproofs/src/range_proof/messages.rs
+--- a/bulletproofs/src/range_proof/messages.rs	2026-12-01 19:15:47.887693569 +0000
++++ b/bulletproofs/src/range_proof/messages.rs	2026-12-01 19:17:33.756126260 +0000
+@@ -94,8 +94,7 @@
+     ) -> Result<(), ()> {
+         use crate::inner_product_proof::inner_product;
+         use crate::util;
+-        use core::ops::Not;
+-        use group::Group;
++        use curve25519_dalek::traits::IsIdentity;
+ 
+         let n = self.l_vec.len();
+ 
+@@ -138,7 +137,7 @@
+                 .chain(bp_gens.share(j).G(n))
+                 .chain(bp_gens.share(j).H(n)),
+         );
+-        if P_check.is_identity().not().into() {
++        if !P_check.is_identity() {
+             return Err(());
+         }
+ 
+@@ -160,7 +159,7 @@
+                 .chain(iter::once(&pc_gens.B_blinding)),
+         );
+ 
+-        if t_check.is_identity().into() {
++        if t_check.is_identity() {
+             Ok(())
+         } else {
+             Err(())
+diff -ruN bulletproofs/src/range_proof/mod.rs b/bulletproofs/src/range_proof/mod.rs
+--- a/bulletproofs/src/range_proof/mod.rs	2026-12-01 19:15:47.887703293 +0000
++++ b/bulletproofs/src/range_proof/mod.rs	2026-12-01 19:21:57.998172064 +0000
+@@ -82,7 +82,7 @@
+     /// # Example
+     /// ```
+     /// extern crate rand;
+-    /// use rand::thread_rng;
++    /// use rand::{thread_rng, RngCore};
+     ///
+     /// extern crate curve25519_dalek;
+     /// use curve25519_dalek::scalar::Scalar;
+@@ -106,7 +106,7 @@
+     /// let secret_value = 1037578891u64;
+     ///
+     /// // The API takes a blinding factor for the commitment.
+-    /// let blinding = Scalar::random(&mut thread_rng());
++    /// let blinding = { let mut b = [0u8; 64]; thread_rng().fill_bytes(&mut b); Scalar::from_bytes_mod_order_wide(&b) };
+     ///
+     /// // The proof can be chained to an existing transcript.
+     /// // Here we create a transcript with a doctest domain separator.
+@@ -181,7 +181,7 @@
+     /// # Example
+     /// ```
+     /// extern crate rand;
+-    /// use rand::thread_rng;
++    /// use rand::{thread_rng, RngCore};
+     ///
+     /// extern crate curve25519_dalek;
+     /// use curve25519_dalek::scalar::Scalar;
+@@ -205,7 +205,7 @@
+     /// let secrets = [4242344947u64, 3718732727u64, 2255562556u64, 2526146994u64];
+     ///
+     /// // The API takes blinding factors for the commitments.
+-    /// let blindings: Vec<_> = (0..4).map(|_| Scalar::random(&mut thread_rng())).collect();
++    /// let blindings: Vec<_> = (0..4).map(|_| { let mut b = [0u8; 64]; thread_rng().fill_bytes(&mut b); Scalar::from_bytes_mod_order_wide(&b) }).collect();
+     ///
+     /// // The proof can be chained to an existing transcript.
+     /// // Here we create a transcript with a doctest domain separator.
+@@ -392,7 +392,7 @@
+         let w = transcript.challenge_scalar(b"w");
+ 
+         // Challenge value for batching statements to be verified
+-        let c = Scalar::random(rng);
++        let c = crate::util::random_scalar(rng);
+ 
+         let (x_sq, x_inv_sq, s) = self.ipp_proof.verification_scalars(n * m, transcript)?;
+         let s_inv = s.iter().rev();
+@@ -444,8 +444,8 @@
+         )
+         .ok_or_else(|| ProofError::VerificationError)?;
+ 
+-        use group::Group;
+-        if mega_check.is_identity().into() {
++        use curve25519_dalek::traits::IsIdentity;
++        if mega_check.is_identity() {
+             Ok(())
+         } else {
+             Err(ProofError::VerificationError)
+@@ -602,8 +602,8 @@
+     #[test]
+     fn test_delta() {
+         let mut rng = rand::thread_rng();
+-        let y = Scalar::random(&mut rng);
+-        let z = Scalar::random(&mut rng);
++        let y = crate::util::random_scalar(&mut rng);
++        let z = crate::util::random_scalar(&mut rng);
+ 
+         // Choose n = 256 to ensure we overflow the group order during
+         // the computation, to check that that's done correctly
+@@ -652,7 +652,7 @@
+             // 0. Create witness data
+             let (min, max) = (0u64, ((1u128 << n) - 1) as u64);
+             let values: Vec<u64> = (0..m).map(|_| rng.gen_range(min..max)).collect();
+-            let blindings: Vec<Scalar> = (0..m).map(|_| Scalar::random(&mut rng)).collect();
++            let blindings: Vec<Scalar> = (0..m).map(|_| crate::util::random_scalar(&mut rng)).collect();
+ 
+             // 1. Create the proof
+             let mut transcript = Transcript::new(b"AggregatedRangeProofTest");
+@@ -744,20 +744,20 @@
+ 
+         // Parties 0, 2 are honest and use a 32-bit value
+         let v0 = rng.gen::<u32>() as u64;
+-        let v0_blinding = Scalar::random(&mut rng);
++        let v0_blinding = crate::util::random_scalar(&mut rng);
+         let party0 = Party::new(&bp_gens, &pc_gens, v0, v0_blinding, n).unwrap();
+ 
+         let v2 = rng.gen::<u32>() as u64;
+-        let v2_blinding = Scalar::random(&mut rng);
++        let v2_blinding = crate::util::random_scalar(&mut rng);
+         let party2 = Party::new(&bp_gens, &pc_gens, v2, v2_blinding, n).unwrap();
+ 
+         // Parties 1, 3 are dishonest and use a 64-bit value
+         let v1 = rng.gen::<u64>();
+-        let v1_blinding = Scalar::random(&mut rng);
++        let v1_blinding = crate::util::random_scalar(&mut rng);
+         let party1 = Party::new(&bp_gens, &pc_gens, v1, v1_blinding, n).unwrap();
+ 
+         let v3 = rng.gen::<u64>();
+-        let v3_blinding = Scalar::random(&mut rng);
++        let v3_blinding = crate::util::random_scalar(&mut rng);
+         let party3 = Party::new(&bp_gens, &pc_gens, v3, v3_blinding, n).unwrap();
+ 
+         let dealer = Dealer::new(&bp_gens, &pc_gens, &mut transcript, n, m).unwrap();
+@@ -816,7 +816,7 @@
+         let mut transcript = Transcript::new(b"AggregatedRangeProofTest");
+ 
+         let v0 = rng.gen::<u32>() as u64;
+-        let v0_blinding = Scalar::random(&mut rng);
++        let v0_blinding = crate::util::random_scalar(&mut rng);
+         let party0 = Party::new(&bp_gens, &pc_gens, v0, v0_blinding, n).unwrap();
+ 
+         let dealer = Dealer::new(&bp_gens, &pc_gens, &mut transcript, n, m).unwrap();
+diff -ruN bulletproofs/src/range_proof/party.rs b/bulletproofs/src/range_proof/party.rs
+--- a/bulletproofs/src/range_proof/party.rs	2026-12-01 19:15:47.887719950 +0000
++++ b/bulletproofs/src/range_proof/party.rs	2026-12-01 19:17:26.005826671 +0000
+@@ -94,7 +94,7 @@
+ 
+         let bp_share = self.bp_gens.share(j);
+ 
+-        let a_blinding = Scalar::random(rng);
++        let a_blinding = crate::util::random_scalar(rng);
+         // Compute A = <a_L, G> + <a_R, H> + a_blinding * B_blinding
+         let mut A = self.pc_gens.B_blinding * a_blinding;
+ 
+@@ -111,9 +111,9 @@
+             i += 1;
+         }
+ 
+-        let s_blinding = Scalar::random(rng);
+-        let s_L: Vec<Scalar> = (0..self.n).map(|_| Scalar::random(rng)).collect();
+-        let s_R: Vec<Scalar> = (0..self.n).map(|_| Scalar::random(rng)).collect();
++        let s_blinding = crate::util::random_scalar(rng);
++        let s_L: Vec<Scalar> = (0..self.n).map(|_| crate::util::random_scalar(rng)).collect();
++        let s_R: Vec<Scalar> = (0..self.n).map(|_| crate::util::random_scalar(rng)).collect();
+ 
+         // Compute S = <s_L, G> + <s_R, H> + s_blinding * B_blinding
+         use curve25519_dalek::traits::MultiscalarMul;
+@@ -212,8 +212,8 @@
+         let t_poly = l_poly.inner_product(&r_poly);
+ 
+         // Generate x by committing to T_1, T_2 (line 49-54)
+-        let t_1_blinding = Scalar::random(rng);
+-        let t_2_blinding = Scalar::random(rng);
++        let t_1_blinding = crate::util::random_scalar(rng);
++        let t_2_blinding = crate::util::random_scalar(rng);
+         let T_1 = self.pc_gens.commit(t_poly.1, t_1_blinding);
+         let T_2 = self.pc_gens.commit(t_poly.2, t_2_blinding);
+ 
+diff -ruN bulletproofs/src/util.rs b/bulletproofs/src/util.rs
+--- a/bulletproofs/src/util.rs	2026-12-01 19:15:47.887738014 +0000
++++ b/bulletproofs/src/util.rs	2026-12-01 19:17:26.002790260 +0000
+@@ -10,6 +10,38 @@
+ 
+ use crate::inner_product_proof::inner_product;
+ 
++/// Mininet patch: a uniformly random scalar from a rand_core 0.6 generator.
++///
++/// curve25519-dalek 5.x's `Scalar::random` takes a rand_core 0.10
++/// generator, while this crate's public API (and merlin's transcript RNG)
++/// is rand_core 0.6. This is exactly what dalek's own `Scalar::random`
++/// does -- 64 uniform bytes reduced mod the group order -- so the
++/// distribution is unchanged.
++pub(crate) fn random_scalar<R: rand_core::RngCore + rand_core::CryptoRng + ?Sized>(
++    rng: &mut R,
++) -> Scalar {
++    let mut bytes = [0u8; 64];
++    rng.fill_bytes(&mut bytes);
++    Scalar::from_bytes_mod_order_wide(&bytes)
++}
++
++/// Mininet patch: `RistrettoPoint::hash_from_bytes::<Sha3_512>(input)`.
++///
++/// dalek 5.x's generic `hash_from_bytes` is bound to digest 0.11; this
++/// crate hashes with sha3 0.10 (digest 0.10). `hash_from_bytes` is defined
++/// as `from_uniform_bytes` of the 64-byte digest, which is what this does.
++pub(crate) fn hash_to_point_sha3_512(
++    input: &[u8],
++) -> curve25519_dalek::ristretto::RistrettoPoint {
++    use sha3::{Digest, Sha3_512};
++    let mut h = Sha3_512::new();
++    h.update(input);
++    let digest = h.finalize();
++    let mut bytes = [0u8; 64];
++    bytes.copy_from_slice(digest.as_ref());
++    curve25519_dalek::ristretto::RistrettoPoint::from_uniform_bytes(&bytes)
++}
++
+ /// Represents a degree-1 vector polynomial \\(\mathbf{a} + \mathbf{b} \cdot x\\).
+ pub struct VecPoly1(pub Vec<Scalar>, pub Vec<Scalar>);
+ 

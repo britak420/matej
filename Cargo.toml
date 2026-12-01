@@ -154,3 +154,10 @@ opt-level = 3
 # basic-toml parser without changing the mobile binding generator API.
 [patch.crates-io]
 askama_derive = { path = "vendor/askama_derive" }
+
+# D-0561: carried in-tree copies of the two crates that pin
+# curve25519-dalek 4.x, retargeted to 5.x so the tree no longer carries the
+# RUSTSEC-2026-0620 version. See third_party/README.md for exactly what
+# differs from the published releases.
+frost-ristretto255 = { path = "third_party/frost-ristretto255" }
+bulletproofs = { path = "third_party/bulletproofs" }
