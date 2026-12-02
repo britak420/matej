@@ -118408,7 +118408,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1662210,
+      "bytes": 1663835,
       "group": "docs",
       "headings": [
         {
@@ -118819,8 +118819,8 @@
         "shipped",
         "real",
         "track",
-        "founder",
         "android",
+        "founder",
         "beta",
         "gate",
         "slice",
@@ -118838,9 +118838,9 @@
         "closes",
         "own"
       ],
-      "lines": 26915,
+      "lines": 26917,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "3f4670009bee0ee04f4a2c6ea65cfe0b7b45726d0ec723b31d4807978937278c",
+      "sha256": "56e435c7857b02aa201098d45c9642f9ad11579ac0d13ca2948af7a914cbf6bf",
       "symbols": [],
       "title": "Decision Log"
     },
