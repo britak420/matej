@@ -49,7 +49,7 @@ jobs:
         run: |
           rm -f app/android/gradle/verification-metadata.xml
           gradle -p app/android --no-configuration-cache \
-            -I app/android/scripts/resolve-all-dependencies.init.gradle \
+            -I "$GITHUB_WORKSPACE/app/android/scripts/resolve-all-dependencies.init.gradle" \
             --write-verification-metadata sha256 \
             resolveAllDependencies
 
