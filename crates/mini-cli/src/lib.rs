@@ -52,6 +52,7 @@ mod beta_wallet;
 mod build;
 mod cli;
 mod coordination;
+mod corroboration;
 mod error;
 mod git;
 pub mod identity;

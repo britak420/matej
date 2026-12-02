@@ -1,9 +1,9 @@
 {
   "counts": {
     "crates": 98,
-    "files": 1383,
-    "headings": 4552,
-    "rust_symbols": 16530
+    "files": 1384,
+    "headings": 4555,
+    "rust_symbols": 16547
   },
   "crates": {
     "askama_derive": {
@@ -2002,7 +2002,7 @@
       ],
       "lines": 523,
       "path": "README.md",
-      "sha256": "afb1e29c9507287f9f3569463aad5cfdbf39d7d831fc1ee850732aeafd3e100b",
+      "sha256": "ec986310540ef948d70abc277df8ca827688a3650fb2f95949f5cabc136bdae0",
       "symbols": [],
       "title": "Mininet"
     },
@@ -23110,7 +23110,7 @@
       "title": "use std::net::TcpListener;"
     },
     {
-      "bytes": 54805,
+      "bytes": 54966,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
@@ -23139,9 +23139,9 @@
         "workspace",
         "std"
       ],
-      "lines": 1346,
+      "lines": 1350,
       "path": "crates/mini-cli/src/cli.rs",
-      "sha256": "52753cfe0b7d433437f130355d0f5110cd85035a52435d7d6a8d14c46dca5df9",
+      "sha256": "2b36c063a6a962e2d747c1d555c34ec691c47d1b5b236becb38e0aae2858cd1b",
       "symbols": [
         {
           "kind": "fn",
@@ -23290,42 +23290,42 @@
         },
         {
           "kind": "fn",
-          "line": 1058,
+          "line": 1062,
           "name": "dispatch_provenance"
         },
         {
           "kind": "fn",
-          "line": 1111,
+          "line": 1115,
           "name": "dispatch_selftest"
         },
         {
           "kind": "fn",
-          "line": 1147,
+          "line": 1151,
           "name": "dispatch_windows"
         },
         {
           "kind": "fn",
-          "line": 1159,
+          "line": 1163,
           "name": "reject_leftover"
         },
         {
           "kind": "fn",
-          "line": 1169,
+          "line": 1173,
           "name": "dispatch_windows_noun"
         },
         {
           "kind": "fn",
-          "line": 1244,
+          "line": 1248,
           "name": "windows_install_options"
         },
         {
           "kind": "fn",
-          "line": 1263,
+          "line": 1267,
           "name": "dispatch_installer"
         },
         {
           "kind": "fn",
-          "line": 1340,
+          "line": 1344,
           "name": "next"
         }
       ],
@@ -23607,6 +23607,118 @@
         }
       ],
       "title": "use std::path::Path;"
+    },
+    {
+      "bytes": 7178,
+      "group": "crate:mini-cli",
+      "headings": [],
+      "keywords": [
+        "peer",
+        "completeness",
+        "peers",
+        "served",
+        "one",
+        "closure",
+        "what",
+        "objectid",
+        "clone",
+        "peerclosure",
+        "shortfall",
+        "objects",
+        "missing",
+        "singlepeerunverified",
+        "shortfalls",
+        "iter",
+        "corroboration",
+        "assess",
+        "release",
+        "still",
+        "device",
+        "vec",
+        "union",
+        "did"
+      ],
+      "lines": 203,
+      "path": "crates/mini-cli/src/corroboration.rs",
+      "sha256": "cfc8c131739aab4020316e410fb4e2313fa24537a5c24e37593a45687d6adaa4",
+      "symbols": [
+        {
+          "kind": "struct",
+          "line": 27,
+          "name": "PeerClosure"
+        },
+        {
+          "kind": "struct",
+          "line": 36,
+          "name": "Shortfall"
+        },
+        {
+          "kind": "enum",
+          "line": 45,
+          "name": "Completeness"
+        },
+        {
+          "kind": "impl",
+          "line": 56,
+          "name": "Completeness"
+        },
+        {
+          "kind": "fn",
+          "line": 58,
+          "name": "label"
+        },
+        {
+          "kind": "fn",
+          "line": 72,
+          "name": "assess"
+        },
+        {
+          "kind": "mod",
+          "line": 96,
+          "name": "tests"
+        },
+        {
+          "kind": "fn",
+          "line": 102,
+          "name": "id"
+        },
+        {
+          "kind": "fn",
+          "line": 116,
+          "name": "peer"
+        },
+        {
+          "kind": "fn",
+          "line": 124,
+          "name": "a_single_peer_is_never_called_corroborated"
+        },
+        {
+          "kind": "fn",
+          "line": 134,
+          "name": "identical_closures_corroborate_regardless_of_order"
+        },
+        {
+          "kind": "fn",
+          "line": 143,
+          "name": "a_withholding_peer_is_named_with_how_much_it_withheld"
+        },
+        {
+          "kind": "fn",
+          "line": 161,
+          "name": "disagreement_in_both_directions_names_both_peers"
+        },
+        {
+          "kind": "fn",
+          "line": 182,
+          "name": "agreeing_on_a_truncated_history_is_the_documented_residual"
+        },
+        {
+          "kind": "fn",
+          "line": 194,
+          "name": "labels_are_stable"
+        }
+      ],
+      "title": "use std::collections::HashSet;"
     },
     {
       "bytes": 7362,
@@ -24653,7 +24765,7 @@
       "title": "use std::path::Path;"
     },
     {
-      "bytes": 4775,
+      "bytes": 4794,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
@@ -24682,9 +24794,9 @@
         "two",
         "commit"
       ],
-      "lines": 125,
+      "lines": 126,
       "path": "crates/mini-cli/src/lib.rs",
-      "sha256": "b2048ffce7342ef53b6a0a8f6660b2e5d26ab54d9a7da62f9ee50a11886d83a0",
+      "sha256": "42ce709d2d0df3d7ed5da5b27e865b1cb5aa4617a4d5be78cc64d15bca82ad6d",
       "symbols": [
         {
           "kind": "mod",
@@ -24729,126 +24841,131 @@
         {
           "kind": "mod",
           "line": 55,
-          "name": "error"
+          "name": "corroboration"
         },
         {
           "kind": "mod",
           "line": 56,
-          "name": "git"
+          "name": "error"
         },
         {
           "kind": "mod",
           "line": 57,
-          "name": "identity"
+          "name": "git"
         },
         {
           "kind": "mod",
           "line": 58,
-          "name": "installer"
+          "name": "identity"
         },
         {
           "kind": "mod",
           "line": 59,
-          "name": "intake"
+          "name": "installer"
         },
         {
           "kind": "mod",
           "line": 60,
-          "name": "json"
+          "name": "intake"
         },
         {
           "kind": "mod",
           "line": 61,
-          "name": "keystone"
+          "name": "json"
         },
         {
           "kind": "mod",
           "line": 62,
-          "name": "maintenance"
+          "name": "keystone"
         },
         {
           "kind": "mod",
           "line": 63,
-          "name": "pr"
+          "name": "maintenance"
         },
         {
           "kind": "mod",
           "line": 64,
-          "name": "project"
+          "name": "pr"
         },
         {
           "kind": "mod",
           "line": 65,
-          "name": "provenance"
+          "name": "project"
         },
         {
           "kind": "mod",
           "line": 66,
-          "name": "release"
+          "name": "provenance"
         },
         {
           "kind": "mod",
           "line": 67,
-          "name": "remote"
+          "name": "release"
         },
         {
           "kind": "mod",
           "line": 68,
-          "name": "repo"
+          "name": "remote"
         },
         {
           "kind": "mod",
           "line": 69,
-          "name": "resident"
+          "name": "repo"
         },
         {
           "kind": "mod",
           "line": 70,
-          "name": "seed"
+          "name": "resident"
         },
         {
           "kind": "mod",
           "line": 71,
-          "name": "selftest"
+          "name": "seed"
         },
         {
           "kind": "mod",
           "line": 72,
-          "name": "sequence"
+          "name": "selftest"
         },
         {
           "kind": "mod",
           "line": 73,
-          "name": "service"
+          "name": "sequence"
         },
         {
           "kind": "mod",
           "line": 74,
-          "name": "storage"
+          "name": "service"
         },
         {
           "kind": "mod",
           "line": 75,
-          "name": "store"
+          "name": "storage"
         },
         {
           "kind": "mod",
           "line": 76,
-          "name": "sync"
+          "name": "store"
         },
         {
           "kind": "mod",
           "line": 77,
+          "name": "sync"
+        },
+        {
+          "kind": "mod",
+          "line": 78,
           "name": "windows"
         },
         {
           "kind": "fn",
-          "line": 91,
+          "line": 92,
           "name": "json_error_envelope"
         },
         {
           "kind": "fn",
-          "line": 99,
+          "line": 100,
           "name": "command_kind"
         }
       ],
@@ -25255,7 +25372,7 @@
       "title": "use std::path::Path;"
     },
     {
-      "bytes": 12334,
+      "bytes": 15428,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
@@ -25284,9 +25401,9 @@
         "as_str",
         "release_id"
       ],
-      "lines": 374,
+      "lines": 435,
       "path": "crates/mini-cli/src/release.rs",
-      "sha256": "a4a455d5ee9640e843b1bd48f44e83a31b2a59dffb1da2b63f58dd249e0350a2",
+      "sha256": "f6531404c0ac0448c3c52f3cf280345dc56e625f02f8cc43357da4f95d761ff2",
       "symbols": [
         {
           "kind": "fn",
@@ -25330,17 +25447,17 @@
         },
         {
           "kind": "fn",
-          "line": 270,
+          "line": 279,
           "name": "retrieve"
         },
         {
           "kind": "fn",
-          "line": 336,
+          "line": 397,
           "name": "serve"
         },
         {
           "kind": "fn",
-          "line": 349,
+          "line": 410,
           "name": "list"
         }
       ],
@@ -27283,7 +27400,7 @@
       "title": "use std::fs;"
     },
     {
-      "bytes": 21186,
+      "bytes": 21810,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
@@ -27312,9 +27429,9 @@
         "exactly",
         "already"
       ],
-      "lines": 519,
+      "lines": 535,
       "path": "crates/mini-cli/src/sync.rs",
-      "sha256": "628dfcc37736e28ef0504fee1af0987195f19394c95d852f41e379b3d5be0579",
+      "sha256": "0b055a3261cb63c469c6733036096aafc4d81d4abab129c022d5c59516aa63b3",
       "symbols": [
         {
           "kind": "fn",
@@ -27347,38 +27464,43 @@
           "name": "ServeReleaseReport"
         },
         {
+          "kind": "struct",
+          "line": 188,
+          "name": "ReleaseRetrieval"
+        },
+        {
           "kind": "fn",
-          "line": 187,
+          "line": 197,
           "name": "retrieve_release"
         },
         {
           "kind": "fn",
-          "line": 248,
+          "line": 264,
           "name": "serve_release"
         },
         {
           "kind": "const",
-          "line": 359,
+          "line": 375,
           "name": "SESSION_AAD"
         },
         {
           "kind": "const",
-          "line": 360,
+          "line": 376,
           "name": "SESSION_TYPE"
         },
         {
           "kind": "const",
-          "line": 361,
+          "line": 377,
           "name": "MAX_SESSION_PROOF"
         },
         {
           "kind": "fn",
-          "line": 371,
+          "line": 387,
           "name": "proof_payload"
         },
         {
           "kind": "fn",
-          "line": 444,
+          "line": 460,
           "name": "connect_authenticated_report"
         }
       ],
@@ -29374,7 +29496,7 @@
       "title": "use std::fs;"
     },
     {
-      "bytes": 14906,
+      "bytes": 22163,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
@@ -29403,9 +29525,9 @@
         "real_now_ms",
         "release"
       ],
-      "lines": 473,
+      "lines": 676,
       "path": "crates/mini-cli/tests/network_sync_release.rs",
-      "sha256": "1c4d04ed1a19ae13adda48d4804e03d806840b7bbd13f094e9c8edd13540a377",
+      "sha256": "e0642e7030d038ec9fa68fe0cf945eb9342dd331edc083024e9ec3772f8c28ba",
       "symbols": [
         {
           "kind": "fn",
@@ -117334,7 +117456,7 @@
       "title": "Start here \u2014 for an auditor or skeptic"
     },
     {
-      "bytes": 7910,
+      "bytes": 11483,
       "group": "docs",
       "headings": [
         {
@@ -117354,64 +117476,79 @@
         },
         {
           "level": 2,
-          "line": 41,
+          "line": 37,
+          "text": "Where open work lives"
+        },
+        {
+          "level": 2,
+          "line": 58,
+          "text": "Release, installation and owner adoption are separate events"
+        },
+        {
+          "level": 2,
+          "line": 79,
+          "text": "Participation modes and higher-risk roles"
+        },
+        {
+          "level": 2,
+          "line": 95,
           "text": "Pre-Go-Live anonymity"
         },
         {
           "level": 2,
-          "line": 60,
+          "line": 114,
           "text": "The contribution path"
         },
         {
           "level": 2,
-          "line": 85,
+          "line": 139,
           "text": "Beta MINI participation"
         },
         {
           "level": 2,
-          "line": 111,
+          "line": 165,
           "text": "GitHub is an adapter, Forge is the destination"
         },
         {
           "level": 2,
-          "line": 124,
+          "line": 178,
           "text": "What to say in every report"
         },
         {
           "level": 2,
-          "line": 141,
+          "line": 195,
           "text": "Further reading"
         }
       ],
       "keywords": [
-        "beta",
-        "evidence",
         "open",
-        "task",
-        "contribution",
+        "evidence",
+        "beta",
+        "release",
         "build",
-        "exact",
-        "claim",
-        "route",
-        "participation",
-        "github",
         "work",
+        "android",
+        "exact",
         "current",
-        "choose",
-        "pre-go-live",
-        "forge",
-        "governance",
-        "state",
-        "finding",
-        "review",
+        "route",
+        "owner",
+        "implementation",
+        "gates",
+        "task",
         "contributor",
         "guide",
-        "path",
-        "report"
+        "choose",
+        "forge",
+        "external",
+        "issues",
+        "one",
+        "state",
+        "issue",
+        "each"
       ],
-      "lines": 154,
+      "lines": 208,
       "path": "docs/BETA_CONTRIBUTOR_GUIDE.md",
-      "sha256": "a8cab47588676efca37253726db79918df321380ceddb3d9390b05489d5166e0",
+      "sha256": "3a8b3a5d4f09e67031a6c1f96995aad5f92d67dbd026e1abeccbd075ce070476",
       "symbols": [],
       "title": "Open Beta contributor guide"
     },
@@ -118069,7 +118206,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1645086,
+      "bytes": 1648944,
       "group": "docs",
       "headings": [
         {
@@ -118487,21 +118624,21 @@
         "slice",
         "review",
         "phase",
-        "batch",
         "one",
+        "batch",
         "design",
+        "release",
         "signed",
         "audit",
         "local",
-        "release",
         "roadmap",
         "closes",
         "own",
         "decision"
       ],
-      "lines": 26847,
+      "lines": 26864,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "658752aedfae4a1ecc23c0a5ac3a82f7885d64a294f386dc68a7abd4a6ab34b8",
+      "sha256": "d25b301451945a28a887dabedd06c976066221bf10193491b4f08b5b7327e37e",
       "symbols": [],
       "title": "Decision Log"
     },
@@ -119909,7 +120046,7 @@
       "title": "Mininet social network product contract"
     },
     {
-      "bytes": 221237,
+      "bytes": 221770,
       "group": "docs",
       "headings": [
         {
@@ -119994,92 +120131,92 @@
         },
         {
           "level": 2,
-          "line": 2117,
+          "line": 2125,
           "text": "11. Discovery / search"
         },
         {
           "level": 2,
-          "line": 2652,
+          "line": 2660,
           "text": "Client coverage"
         },
         {
           "level": 2,
-          "line": 2792,
+          "line": 2800,
           "text": "12. Edge / provider layer (Founder Directive 18, D-0352)"
         },
         {
           "level": 2,
-          "line": 2872,
+          "line": 2880,
           "text": "13. Airdrop eligibility (D-0354)"
         },
         {
           "level": 2,
-          "line": 2972,
+          "line": 2980,
           "text": "Where to look for more detail"
         },
         {
           "level": 2,
-          "line": 2989,
+          "line": 2997,
           "text": "Privacy transport runtime convergence \u2014 D-0377 and proposed D-0438"
         },
         {
           "level": 2,
-          "line": 3025,
+          "line": 3033,
           "text": "Node deployment \u2014 Mininet Node Appliance (D-0446)"
         },
         {
           "level": 2,
-          "line": 3106,
+          "line": 3114,
           "text": "Day-0 release code hardening \u2014 D-0442/D-0443 proposal"
         },
         {
           "level": 2,
-          "line": 3142,
+          "line": 3150,
           "text": "Connected desktop beta \u2014 2026-09-15 (D-0523)"
         },
         {
           "level": 2,
-          "line": 3162,
+          "line": 3170,
           "text": "Service tickets and the seedable Library \u2014 2026-09-15 (D-0524)"
         },
         {
           "level": 2,
-          "line": 3173,
+          "line": 3181,
           "text": "Shorts, Watch and in-app playback \u2014 2026-09-15 (D-0525)"
         },
         {
           "level": 2,
-          "line": 3180,
+          "line": 3188,
           "text": "Limits closed \u2014 2026-09-15 (D-0526)"
         },
         {
           "level": 2,
-          "line": 3189,
+          "line": 3197,
           "text": "Search my peers \u2014 2026-09-15 (D-0527, D-0528)"
         },
         {
           "level": 2,
-          "line": 3197,
+          "line": 3205,
           "text": "Abuse handling: `mini-safety` \u2014 2026-09-21 (D-0533, issue #76)"
         },
         {
           "level": 3,
-          "line": 3216,
+          "line": 3224,
           "text": "Owner-controlled seed runtime (draft branch)"
         },
         {
           "level": 3,
-          "line": 3262,
+          "line": 3270,
           "text": "Resident desktop reviewed local edits (draft)"
         },
         {
           "level": 3,
-          "line": 3286,
+          "line": 3294,
           "text": "Native source snapshot review (draft)"
         },
         {
           "level": 2,
-          "line": 3309,
+          "line": 3317,
           "text": "Proposed integrated runtime delivery slice"
         }
       ],
@@ -120109,9 +120246,9 @@
         "development",
         "gates"
       ],
-      "lines": 3326,
+      "lines": 3334,
       "path": "docs/STATUS.md",
-      "sha256": "ae23869015feb4713312344c846d3c1494cbaff0a3ac56f8147a47512f3fac8b",
+      "sha256": "8c43c3261c566579dd1009a9b7dd24af9c9ba7efd8e48ec046fa5e07963cd016",
       "symbols": [],
       "title": "Implementation status"
     },

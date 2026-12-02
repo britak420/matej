@@ -1016,8 +1016,11 @@ fn dispatch_release(
             let project = next(&mut args, "release retrieve")?;
             let branch = extract_flag(&mut args, "--branch")
                 .ok_or_else(|| CliError::Usage("--branch required".to_string()))?;
-            let peer = extract_flag(&mut args, "--peer")
-                .ok_or_else(|| CliError::Usage("--peer required".to_string()))?;
+            let peers = extract_flag_multi(&mut args, "--peer");
+            if peers.is_empty() {
+                return Err(CliError::Usage("--peer required".to_string()));
+            }
+            let accept_union = extract_bool_flag(&mut args, "--accept-union");
             let output = required_path_flag(&mut args, "--output")?;
             let min_attestations = extract_u32_flag(&mut args, "--min-attestations")?;
             let timelock_ms = extract_u64_flag(&mut args, "--timelock-ms")?;
@@ -1028,7 +1031,8 @@ fn dispatch_release(
                 &release_id,
                 &project,
                 &branch,
-                &peer,
+                &peers,
+                accept_union,
                 &output,
                 min_attestations,
                 timelock_ms,

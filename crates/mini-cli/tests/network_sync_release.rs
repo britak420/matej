@@ -469,4 +469,207 @@ fn a_release_reaches_install_on_a_peer_that_never_shared_a_filesystem() {
         eve_ids.len() < alice_ids.len(),
         "targeted retrieval must not copy Alice's whole store"
     );
+
+    // ---- #435 / D-0562: cross-peer corroboration -------------------------
+    //
+    // One peer cannot prove the governance history it served is complete.
+    // Build a *withholding* peer: a store holding Alice's objects except one
+    // attestation. It serves a perfectly self-consistent, smaller closure, so
+    // a single-peer retrieval from it cannot tell anything is missing.
+    let withholder_store = tempdir("withholder-store");
+    {
+        let source = mini_store::Store::new(mini_store::FsBackend::open(&alice_store).unwrap());
+        let mut target =
+            mini_store::Store::new(mini_store::FsBackend::open(&withholder_store).unwrap());
+        let attest_type = mini_objects::ObjectType::Custom(mini_forge::ATTEST_TYPE.to_string());
+        let mut withheld_one = false;
+        for id in source.all_ids().unwrap() {
+            let object = source.get(&id).unwrap();
+            if !withheld_one && object.object_type == attest_type {
+                withheld_one = true;
+                continue;
+            }
+            target.insert(&object).unwrap();
+        }
+        assert!(withheld_one, "the test needs an attestation to withhold");
+    }
+
+    let fresh_client = |tag: &str| -> (PathBuf, PathBuf) {
+        let home = tempdir(&format!("{tag}-home"));
+        let store = tempdir(&format!("{tag}-store"));
+        run(&["--home", home.to_str().unwrap(), "identity", "init"]);
+        for kel in [&alice_kel, &carol_kel, &dave_kel] {
+            run(&["--home", home.to_str().unwrap(), "kel", "trust", kel]);
+        }
+        run(&[
+            "--home",
+            home.to_str().unwrap(),
+            "repo",
+            "track",
+            "spine-over-sync",
+            &project_id,
+        ]);
+        (home, store)
+    };
+    let serve_once = |store: &PathBuf| -> (String, thread::JoinHandle<String>) {
+        let addr = free_loopback_addr();
+        let (serve_store, serve_addr) = (store.to_str().unwrap().to_string(), addr.clone());
+        let handle = thread::spawn(move || {
+            mini_cli::run(&[
+                "--store".to_string(),
+                serve_store,
+                "release".to_string(),
+                "serve".to_string(),
+                "--addr".to_string(),
+                serve_addr,
+            ])
+            .unwrap()
+        });
+        (addr, handle)
+    };
+    let retrieve_args = |home: &PathBuf,
+                         store: &PathBuf,
+                         peers: &[&String],
+                         extra: &[&str],
+                         out: &PathBuf|
+     -> Vec<String> {
+        let mut args: Vec<String> = [
+            "--home",
+            home.to_str().unwrap(),
+            "--store",
+            store.to_str().unwrap(),
+            "release",
+            "retrieve",
+            release_id.as_str(),
+            "spine-over-sync",
+            "--branch",
+            "main",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for peer in peers {
+            args.push("--peer".to_string());
+            args.push((*peer).clone());
+        }
+        args.extend(extra.iter().map(|s| s.to_string()));
+        args.extend([
+            "--output".to_string(),
+            out.to_str().unwrap().to_string(),
+            "--now-ms".to_string(),
+            now_ms.clone(),
+        ]);
+        args
+    };
+    // Give each one-shot server time to bind: a retry loop would re-contact a
+    // peer that has already served its single request.
+    let settle = || thread::sleep(Duration::from_millis(800));
+
+    // 1. A single peer, even an honest one, is never reported as complete.
+    let (client_home, client_store) = fresh_client("single");
+    let (honest_addr, honest) = serve_once(&alice_store);
+    settle();
+    let out = client_home.join("single.bin");
+    let single = mini_cli::run(&retrieve_args(
+        &client_home,
+        &client_store,
+        &[&honest_addr],
+        &[],
+        &out,
+    ))
+    .unwrap();
+    honest.join().unwrap();
+    assert!(
+        single.contains("completeness of the governance history is not verified"),
+        "one peer must be labelled unverified: {single}"
+    );
+
+    // 2. A withholder alone is indistinguishable from an honest peer: the
+    // documented limit of single-peer retrieval.
+    let (client_home, client_store) = fresh_client("withholder-alone");
+    let (w_addr, w) = serve_once(&withholder_store);
+    settle();
+    let out = client_home.join("alone.bin");
+    let alone = mini_cli::run(&retrieve_args(
+        &client_home,
+        &client_store,
+        &[&w_addr],
+        &[],
+        &out,
+    ));
+    w.join().unwrap();
+    if let Ok(text) = &alone {
+        assert!(
+            text.contains("not verified"),
+            "a lone withholder must still be labelled unverified: {text}"
+        );
+    }
+
+    // 3. Withholder + honest peer, default: the disagreement is detected, the
+    // short peer is named, and no output is written.
+    let (client_home, client_store) = fresh_client("disagree");
+    let (w_addr, w) = serve_once(&withholder_store);
+    let (h_addr, h) = serve_once(&alice_store);
+    settle();
+    let out = client_home.join("disagree.bin");
+    let refused = mini_cli::run(&retrieve_args(
+        &client_home,
+        &client_store,
+        &[&w_addr, &h_addr],
+        &[],
+        &out,
+    ))
+    .expect_err("a withholding peer next to an honest one must fail closed");
+    w.join().unwrap();
+    h.join().unwrap();
+    let message = refused.to_string();
+    assert!(message.contains("peers disagree"), "{message}");
+    assert!(
+        message.contains(&w_addr),
+        "the withholding peer must be named: {message}"
+    );
+    assert!(
+        !message.contains(&format!("{h_addr} lacked")),
+        "the complete peer must not be blamed: {message}"
+    );
+    assert!(!out.exists(), "no output may be written on disagreement");
+
+    // 4. Same peers with --accept-union: governed verification runs on the
+    // union, the artifact is produced, and the disagreement stays visible.
+    let (client_home, client_store) = fresh_client("union");
+    let (w_addr, w) = serve_once(&withholder_store);
+    let (h_addr, h) = serve_once(&alice_store);
+    settle();
+    let out = client_home.join("union.bin");
+    let union = mini_cli::run(&retrieve_args(
+        &client_home,
+        &client_store,
+        &[&w_addr, &h_addr],
+        &["--accept-union"],
+        &out,
+    ))
+    .unwrap();
+    w.join().unwrap();
+    h.join().unwrap();
+    assert!(union.contains("peers disagreed, union accepted"), "{union}");
+    assert_eq!(fs::read(&out).unwrap(), artifact_bytes);
+
+    // 5. Two peers serving the same closure corroborate each other.
+    let (client_home, client_store) = fresh_client("agree");
+    let (h1_addr, h1) = serve_once(&alice_store);
+    let (h2_addr, h2) = serve_once(&alice_store);
+    settle();
+    let out = client_home.join("agree.bin");
+    let agreed = mini_cli::run(&retrieve_args(
+        &client_home,
+        &client_store,
+        &[&h1_addr, &h2_addr],
+        &[],
+        &out,
+    ))
+    .unwrap();
+    h1.join().unwrap();
+    h2.join().unwrap();
+    assert!(agreed.contains("peers served the same closure"), "{agreed}");
+    assert_eq!(fs::read(&out).unwrap(), artifact_bytes);
 }

@@ -1980,6 +1980,14 @@ horizontal roadmap breadth — is a founder priority call, not decided here.
   one connection — independently runs `release verify` and the full
   `installer stage → preflight → activate → health-check` sequence to a
   genuinely active, passing install.
+- **shipped, bounded** - cross-peer corroboration for release retrieval
+  (D-0562, issue #435): `mini release retrieve --peer A --peer B ...` asks each
+  peer for the same release, verifies every object before storing it, compares
+  the closure each peer served, and fails closed (naming the short peer, no
+  output) unless `--accept-union`. One peer is labelled
+  `single-peer-unverified`. Not a completeness proof: peers that all withhold
+  the same object agree; the owner chooses and must trust-diversify the peers;
+  unaudited.
 - **shipped, bounded** - native exact release retrieval (D-0408 proposed,
   issue #268): `mini release serve` accepts one owner-invoked request and
   `mini release retrieve` asks for one exact release over the existing

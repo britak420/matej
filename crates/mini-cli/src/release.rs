@@ -260,12 +260,21 @@ pub fn fetch(
 }
 
 /// `mini release retrieve <release-id> <project> --branch <b> --peer
-/// <host:port> --output <path>`.
+/// <host:port> [--peer <host:port> ...] [--accept-union] --output <path>`.
 ///
 /// Retrieval is intentionally two-phase: a peer transfers one bounded,
 /// content-addressed evidence closure, then this device runs the same
 /// governed verification as local fetch before creating the output file.
 /// Nothing is activated and an existing output is never overwritten.
+///
+/// One peer cannot prove the governance history it served is complete (a
+/// responder can withhold a later chain entry or one side of a fork). Giving
+/// `--peer` more than once asks each peer for the same release and compares
+/// what each served (D-0562, #435): if every peer served the same closure the
+/// result is `corroborated`; if any served less than another, the command
+/// fails closed and names the short peer unless `--accept-union` is given, in
+/// which case governed verification runs on the union. A single peer is
+/// reported as `single-peer-unverified`, never as complete.
 #[allow(clippy::too_many_arguments)]
 pub fn retrieve(
     home: &Path,
@@ -273,14 +282,60 @@ pub fn retrieve(
     release_ref: &str,
     project_ref: &str,
     branch: &str,
-    peer: &str,
+    peers: &[String],
+    accept_union: bool,
     output: &Path,
     min_attestations: Option<u32>,
     timelock_ms: Option<u64>,
     now_ms: Option<u64>,
 ) -> Result<CommandResult> {
+    use crate::corroboration::{assess, Completeness, PeerClosure};
+
+    if peers.is_empty() {
+        return Err(CliError::Usage("--peer required".to_string()));
+    }
     let release_id = ObjectId::parse(release_ref).map_err(|e| CliError::Object(e.to_string()))?;
-    let transfer = crate::sync::retrieve_release(home, store_path, peer, &release_id)?;
+    let mut closures = Vec::with_capacity(peers.len());
+    let mut received = 0usize;
+    let mut accepted = 0usize;
+    for peer in peers {
+        // Every object from every peer is verified before it is stored, so a
+        // later failure or disagreement never leaves unverified data behind.
+        let transfer = crate::sync::retrieve_release(home, store_path, peer, &release_id)?;
+        received += transfer.report.ingest.received;
+        accepted += transfer.report.ingest.accepted;
+        closures.push(PeerClosure {
+            peer: peer.clone(),
+            closure: transfer.closure,
+        });
+    }
+    let completeness = assess(&closures);
+    let union_objects = closures
+        .iter()
+        .flat_map(|c| c.closure.iter())
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let withheld: Vec<String> = match &completeness {
+        Completeness::Disagree(shortfalls) => shortfalls
+            .iter()
+            .map(|s| {
+                format!(
+                    "{} lacked {} of {} objects",
+                    s.peer, s.missing, union_objects
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !withheld.is_empty() && !accept_union {
+        return Err(CliError::Sync(format!(
+            "peers disagree about the release closure ({}). Verified objects from every peer \
+             are kept in the store, but no output was written. Either retrieve from the peers \
+             individually, or re-run with --accept-union to run governed verification on the \
+             union. Agreement is a completeness signal, not a proof",
+            withheld.join("; ")
+        )));
+    }
     let verified = verified_release(
         home,
         store_path,
@@ -303,22 +358,28 @@ pub fn retrieve(
         .map_err(|e| CliError::Io(e.to_string()))?;
 
     Ok(CommandResult::new(format!(
-        "verified release {} retrieved from {} to {}",
+        "verified release {} retrieved from {} to {} ({})",
         verified.id.as_str(),
-        peer,
-        output.display()
+        peers.join(", "),
+        output.display(),
+        match (&completeness, accept_union) {
+            (Completeness::SinglePeerUnverified, _) =>
+                "one peer: completeness of the governance history is not verified".to_string(),
+            (Completeness::Corroborated, _) =>
+                format!("{} peers served the same closure", peers.len()),
+            (Completeness::Disagree(_), _) =>
+                format!("peers disagreed, union accepted: {}", withheld.join("; ")),
+        }
     ))
     .field("release_id", JsonValue::str(verified.id.as_str()))
-    .field("peer", JsonValue::str(peer))
-    .field("selected_objects", JsonValue::num(transfer.selected as u64))
-    .field(
-        "received_objects",
-        JsonValue::num(transfer.ingest.received as u64),
-    )
-    .field(
-        "accepted_objects",
-        JsonValue::num(transfer.ingest.accepted as u64),
-    )
+    .field("peer", JsonValue::str(&peers[0]))
+    .field("peers", JsonValue::strs(peers.iter().cloned()))
+    .field("peers_queried", JsonValue::num(peers.len() as u64))
+    .field("completeness", JsonValue::str(completeness.label()))
+    .field("withheld", JsonValue::strs(withheld.iter().cloned()))
+    .field("selected_objects", JsonValue::num(union_objects as u64))
+    .field("received_objects", JsonValue::num(received as u64))
+    .field("accepted_objects", JsonValue::num(accepted as u64))
     .field(
         "output",
         JsonValue::str(output.to_string_lossy().into_owned()),
