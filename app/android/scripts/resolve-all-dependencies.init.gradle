@@ -21,7 +21,13 @@ allprojects {
                 try {
                     cfg.incoming.files.files.size()
                 } catch (Throwable t) {
-                    failures << "${project.path}:${cfg.name}: ${t.class.simpleName}: ${t.message?.readLines()?.first()}"
+                    // Print the whole cause chain: the top-level message of a
+                    // resolve failure rarely says what actually went wrong.
+                    def chain = []
+                    for (Throwable c = t; c != null && chain.size() < 6; c = c.cause) {
+                        chain << "${c.class.simpleName}: ${c.message?.readLines()?.first()}"
+                    }
+                    failures << "${project.path}:${cfg.name}: " + chain.join("  <-  ")
                 }
             }
             if (!failures.isEmpty()) {
