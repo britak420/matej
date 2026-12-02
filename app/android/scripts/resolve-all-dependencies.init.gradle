@@ -29,7 +29,17 @@ allprojects {
             def failures = []
             project.configurations.matching { it.canBeResolved }.all { cfg ->
                 try {
-                    cfg.incoming.files.files.size()
+                    // Only external modules have a checksum to record. The
+                    // project's own artifacts (a test classpath contains
+                    // `project :app`) are built locally and cannot be
+                    // selected without extra variant attributes. The view is
+                    // still strict, so an external dependency that cannot be
+                    // resolved or downloaded fails the run.
+                    cfg.incoming.artifactView { view ->
+                        view.componentFilter { id ->
+                            id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                        }
+                    }.files.files.size()
                 } catch (Throwable t) {
                     // Print the whole cause chain: the top-level message of a
                     // resolve failure rarely says what actually went wrong.
