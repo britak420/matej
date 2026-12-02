@@ -2109,7 +2109,7 @@
       ],
       "lines": 523,
       "path": "README.md",
-      "sha256": "c304f8c730256e3f2e43813bef9fbe5ede5398ac8404da133ce6bcd2eee3fa5d",
+      "sha256": "d3239f943f51ddc23b2bec4211bea2ad770bbf3d9c602c24a13224a6037dee48",
       "symbols": [],
       "title": "Mininet"
     },
@@ -118408,7 +118408,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1657533,
+      "bytes": 1662210,
       "group": "docs",
       "headings": [
         {
@@ -118819,8 +118819,8 @@
         "shipped",
         "real",
         "track",
-        "android",
         "founder",
+        "android",
         "beta",
         "gate",
         "slice",
@@ -118838,9 +118838,9 @@
         "closes",
         "own"
       ],
-      "lines": 26898,
+      "lines": 26915,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "1ef8a1a0ac847d50e52bc55a087c1e72bbc3417488e5907743779b52531162a4",
+      "sha256": "3f4670009bee0ee04f4a2c6ea65cfe0b7b45726d0ec723b31d4807978937278c",
       "symbols": [],
       "title": "Decision Log"
     },
@@ -119054,7 +119054,7 @@
       "title": "The Mininet Failure Book"
     },
     {
-      "bytes": 10510,
+      "bytes": 10587,
       "group": "docs",
       "headings": [
         {
@@ -119126,7 +119126,7 @@
       ],
       "lines": 126,
       "path": "docs/FORGE_BETA_MIGRATION.md",
-      "sha256": "a9449ec9f92b98ab19fb315f27ab283cc55a5993dbdaa4cab1cb36638e575a88",
+      "sha256": "f89113af4a745c7e463571b49f77be2bfd9deea630787a77fbfa443e07ac80d4",
       "symbols": [],
       "title": "Open Beta -> Forge migration matrix"
     },
