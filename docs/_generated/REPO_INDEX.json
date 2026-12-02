@@ -118408,7 +118408,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1663835,
+      "bytes": 1665170,
       "group": "docs",
       "headings": [
         {
@@ -118838,9 +118838,9 @@
         "closes",
         "own"
       ],
-      "lines": 26917,
+      "lines": 26919,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "56e435c7857b02aa201098d45c9642f9ad11579ac0d13ca2948af7a914cbf6bf",
+      "sha256": "c215cc98e6d714e9a99094ce6608a1a7033ff630916dc79f0e776b703c29f530",
       "symbols": [],
       "title": "Decision Log"
     },
@@ -119054,7 +119054,7 @@
       "title": "The Mininet Failure Book"
     },
     {
-      "bytes": 10587,
+      "bytes": 10692,
       "group": "docs",
       "headings": [
         {
@@ -119126,7 +119126,7 @@
       ],
       "lines": 126,
       "path": "docs/FORGE_BETA_MIGRATION.md",
-      "sha256": "f89113af4a745c7e463571b49f77be2bfd9deea630787a77fbfa443e07ac80d4",
+      "sha256": "d84fba692e8220719261e8affc103bf7e4ad2325b8f05a75bad2682beca00916",
       "symbols": [],
       "title": "Open Beta -> Forge migration matrix"
     },
