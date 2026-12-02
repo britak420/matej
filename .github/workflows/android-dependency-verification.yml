@@ -18,12 +18,20 @@ name: android-dependency-verification
 # needs this workflow re-run and the diff reviewed.
 on:
   workflow_dispatch: {}
+  pull_request:
+    paths:
+      - 'app/android/gradle/**'
+      - 'app/android/**/*.gradle'
+      - 'app/android/**/*.gradle.kts'
+      - 'app/android/scripts/resolve-all-dependencies.init.gradle'
+      - '.github/workflows/android-dependency-verification.yml'
 
 permissions:
   contents: read
 
 jobs:
   generate:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -73,3 +81,64 @@ jobs:
           name: android-verification-metadata
           path: app/android/gradle/verification-metadata.xml
           retention-days: 30
+
+  # Proves the committed metadata does its job, in both directions:
+  #   1. strict verification against the committed file succeeds (nothing has
+  #      drifted, nothing is unrecorded);
+  #   2. flipping one recorded checksum makes resolution FAIL with a
+  #      verification error, i.e. a tampered or substituted dependency cannot
+  #      link silently (issue #203 acceptance 2).
+  # Step 2 edits a copy in the runner's checkout only; nothing is committed.
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install the Android SDK platform AGP needs to configure
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle 9.5.0
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+        with:
+          gradle-version: '9.5.0'
+
+      - name: The committed metadata verifies the whole dependency graph
+        run: |
+          test -s app/android/gradle/verification-metadata.xml
+          gradle -p app/android --no-configuration-cache --dependency-verification strict \
+            -I "$GITHUB_WORKSPACE/app/android/scripts/resolve-all-dependencies.init.gradle" \
+            resolveAllDependencies
+
+      - name: A flipped checksum must fail the build
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "app/android/gradle/verification-metadata.xml"
+          s = open(p).read()
+          m = re.search(r'(<artifact name="core-3\.5\.4\.jar">\s*<sha256 value=")([0-9a-f])', s)
+          assert m, "zxing core jar not found in the metadata"
+          flipped = "0" if m.group(2) != "0" else "1"
+          open(p, "w").write(s[:m.start(2)] + flipped + s[m.end(2):])
+          PY
+          if gradle -p app/android --no-configuration-cache --dependency-verification strict \
+               -I "$GITHUB_WORKSPACE/app/android/scripts/resolve-all-dependencies.init.gradle" \
+               resolveAllDependencies >/tmp/tamper.log 2>&1; then
+            echo "A tampered checksum did NOT fail the build; dependency verification is not enforcing." >&2
+            exit 1
+          fi
+          grep -q "verification" /tmp/tamper.log || {
+            echo "The build failed, but not with a dependency-verification error:" >&2
+            tail -30 /tmp/tamper.log >&2
+            exit 1
+          }
+          echo "Tampered checksum correctly failed dependency verification."
+

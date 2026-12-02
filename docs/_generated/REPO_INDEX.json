@@ -894,7 +894,7 @@
       "title": "Android beta slice 8 (issue #204, hub #196): the first point where \"does"
     },
     {
-      "bytes": 2731,
+      "bytes": 6331,
       "group": "ci",
       "headings": [
         {
@@ -973,30 +973,30 @@
         "android",
         "app",
         "name",
+        "metadata",
         "verification-metadata",
         "xml",
-        "needs",
-        "recorded",
-        "build",
-        "maven",
-        "artifact",
-        "dependency",
-        "here",
-        "sha256",
-        "they",
+        "sdkmanager",
+        "verification",
         "uses",
         "actions",
-        "sdkmanager",
-        "generate",
-        "metadata",
-        "verification",
-        "agp",
+        "needs",
+        "committed",
+        "dependency",
+        "recorded",
         "run",
-        "android-dependency-verification"
+        "artifact",
+        "nothing",
+        "build",
+        "maven",
+        "cannot",
+        "file",
+        "here",
+        "sha256"
       ],
-      "lines": 67,
+      "lines": 145,
       "path": ".github/workflows/android-dependency-verification.yml",
-      "sha256": "d7df5949bc15d592ff842310332b31c0de6f8f8609c9fa279ea197eb9c20c632",
+      "sha256": "160bade8078633b078d594c76e699e44e347c991716832fa7d8ac5183aed05aa",
       "symbols": [],
       "title": "Issue #203 (hub #196): generate Gradle dependency-verification metadata for"
     },
@@ -2109,7 +2109,7 @@
       ],
       "lines": 523,
       "path": "README.md",
-      "sha256": "d3239f943f51ddc23b2bec4211bea2ad770bbf3d9c602c24a13224a6037dee48",
+      "sha256": "babafd7eed5d7fbbdee7f6b6b2c88c5aafaedd620b23d0694b908974fb91daf4",
       "symbols": [],
       "title": "Mininet"
     },
@@ -118408,7 +118408,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1665170,
+      "bytes": 1668852,
       "group": "docs",
       "headings": [
         {
@@ -118838,9 +118838,9 @@
         "closes",
         "own"
       ],
-      "lines": 26919,
+      "lines": 26936,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "c215cc98e6d714e9a99094ce6608a1a7033ff630916dc79f0e776b703c29f530",
+      "sha256": "85845751bd71cc39ba44b8d9949c35728a64cfab1d5331a4c6bf9775f06c7a3b",
       "symbols": [],
       "title": "Decision Log"
     },
