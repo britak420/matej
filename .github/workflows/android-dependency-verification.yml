@@ -58,6 +58,15 @@ jobs:
           test -s app/android/gradle/verification-metadata.xml
           grep -c '<component ' app/android/gradle/verification-metadata.xml
 
+      # Also print the file so it can be reviewed straight from the job log by
+      # anyone who cannot download artifacts (for example behind a proxy that
+      # blocks the artifact storage host). The markers make it extractable.
+      - name: Print the metadata for log-based review
+        run: |
+          echo "-----BEGIN VERIFICATION METADATA-----"
+          cat app/android/gradle/verification-metadata.xml
+          echo "-----END VERIFICATION METADATA-----"
+
       - name: Upload for review
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
