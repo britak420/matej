@@ -34,9 +34,63 @@ claims must still distinguish verified identity roots from proven unique humans.
 | Security/external review | private security route where needed + `docs/gates/` | scope, exact reviewed state, findings, disposition, residual risk |
 | Domain consultation | one bounded evidence question | technical evidence; status/employment never creates authority |
 
+## Where open work lives
+
+Each row names real open issues (checked 2026-12-02; an issue that has since
+closed is history, not a claim). Work with no issue yet is a **proposal**:
+open a scoped evidence issue instead of assuming it is wanted.
+
+| Area | Open issues | Nature |
+|---|---|---|
+| Android beta roadmap and slices | #196 (index), #198 persisted state, #200 QR/LAN pairing, #201 BLE bearer, #202 background lifecycle | implementation; each needs a real-device test the Rust side cannot supply |
+| Android build supply chain | #203 dependency verification, #205 reproducible APK proof | implementation + CI; #205 has an open policy question |
+| Beta launch gates | #262 external-review closure matrix, #335 physical Android acceptance | evidence collection; not closable by passing CI |
+| Beta economy / Forge cutover | #337 Beta MINI ledger and wallet, #338 GitHub-outage proof and authority handoff, #339 grant-acceptance policy | milestone work; partly built, see `FORGE_BETA_MIGRATION.md` for what has evidence |
+| Contributor coordination | #263 native teams and task routing, #315 minimum identity assurance per governance action | design / founder decision |
+| Release retrieval | #435 single-peer completeness | design; see the decision log for the current rule |
+| Privacy and transport | #291 authenticated peers, anti-eclipse discovery, onion/mixnet gate | research + implementation |
+| External review | `docs/gates/` (index), #72, #93 | audits, not contributor tasks |
+
 If unsure, choose the smallest reproduction, documentation, or test task. A useful
 single report is a complete contribution; nobody has to build a persistent
 profile or stay involved.
+
+## Release, installation and owner adoption are separate events
+
+Nothing in this guide, a merged change, or a passing build installs software
+anywhere. Three different things can each happen, independently:
+
+1. **Release eligibility** — a release object is created and attested under
+   the governed rules (`mini-forge::release`): approvals, independent
+   attestations, timelock, rollback protection. This says the release *may* be
+   adopted; it does not run it.
+2. **Installation** — `mini-installer` stages, preflights and activates an
+   already-verified release on one device, with automatic rollback on a failed
+   health check. It needs the device owner's typed approval naming the exact
+   release.
+3. **Owner adoption** — each owner decides whether and when to adopt. There is
+   no forced update, no remote kill path, and no administrator who can adopt on
+   an owner's behalf.
+
+Reporting a bug against a release is evidence, not a veto; a task brief that
+touches release logic must keep these three separate (the task brief template's
+"Release and adoption" section is where to say which of them the task touches).
+
+## Participation modes and higher-risk roles
+
+Before Go-Live the **only** canonical participation mode is anonymous (see
+below), which is why the intake form offers no attribution-mode choice.
+Pseudonymous and public attribution modes are not built; they are a
+post-Go-Live design question and nothing here promises them.
+
+Reviewing is a role with more weight than testing, so it states what it needs
+without asking for legal identity: an exact reviewed state, the evidence class
+(peer / external / AI), and any material conflict (employer, funder, client,
+authorship). AI review always carries zero approval weight. What continuity or
+assurance a *maintainer* or *governance* role will need is **not yet decided**:
+#315 is the open founder decision on the minimum identity-assurance level per
+governance action, and #263 covers the contributor-team model. Until they land,
+no role in this guide implies authority, and ambiguity defaults to denial.
 
 ## Pre-Go-Live anonymity
 

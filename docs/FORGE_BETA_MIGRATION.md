@@ -30,6 +30,26 @@ a GitHub-specific identity or API.
 | Make Forge canonical | GitHub `main` bootstrap | one-way `forge_canonical=true` transition | **not complete** | machine state, transition proof, bootstrap authority shutdown |
 | Go-Live | bootstrap decision | one-way `go_live=true` after Forge canonical | **not complete** | satisfy substantive safety gates and execute irreversible transition |
 
+## Evidence index (2026-12-02)
+
+The matrix above was written right after PR #334 and understates what has been
+built since. This index points each area at the automated test that exercises
+it. It is **not** a tick-list: the checkboxes below stay unticked until the
+outage itinerary in #338 is proven as a whole, and a passing Rust test is not
+real-device evidence, an audit, or Go-Live.
+
+| Area | Automated evidence (file) | Not covered |
+|---|---|---|
+| Whole loop, no GitHub code path, one replica: campaign -> finding -> disposition -> task -> claim -> accepted contribution -> threshold-approved grant -> BETA balance | `crates/mini-cli/tests/beta_native_loop.rs` | a run with GitHub actually unreachable plus failure injection |
+| The same loop across two independent stores over a real TCP `mini sync`; both derive the identical snapshot digest | `crates/mini-cli/tests/beta_two_node_loop.rs`, `beta_native_flow.rs` | partitions, restarts mid-loop, more than two nodes |
+| Anonymous finding replicates without a persistent author identity; a contribution stores only a claim commitment, not the private preimage | `beta_native_flow.rs`, `beta_native_loop.rs` (claim-secret test) | network-level metadata |
+| Native exact-head review and a two-maintainer merge through the CLI, with no GitHub | `crates/mini-cli/tests/native_forge_review.rs` | that review evidence stays distinct from merge/release approval is a design property of `TechnicalReview`, not asserted by this test; no human-reviewer handoff walkthrough |
+| Grant acceptance: one authorizer cannot mint, duplicate approvals add no weight, equivocation is detected without a hidden blacklist, offline convergence, stale/expired approval rejected, one contribution cannot be rewarded twice, epoch rollover carries no balance | `crates/mini-beta-grants/tests/acceptance.rs`, `beta_grants_cli.rs` | distinct DIDs are not distinct humans; the campaign author still selects the temporary policy membership |
+| Durable ledger: restart re-derives the same snapshot, conservation, double-spend invalidates all consumers, epoch cap fails closed, order-independent convergence | `crates/mini-beta-exec/tests/execution.rs`, `beta_wallet_cli.rs` (insufficient balance) | wallet/UI on real devices |
+| No dependency from the beta crates to production value, settlement, treasury, chain, consensus, governance or personhood | `dependency_wall.rs` in `mini-beta-grants` and `mini-beta-exec` | a runtime data-flow audit (this proves the dependency edge, not every use of a number) |
+| One-way Forge-canonical / Go-Live state | `crates/mini-bootstrap-state` unit tests (D-0555) | nothing consults it; who may append and where the head lives are proposed in D-0564, not in force |
+| GitHub outage for the Forge spine (release/install/rollback) | `crates/mini-cli/tests/no_github_outage_demo.rs`, `tools/no_github_outage_demo.sh` (D-0081) | the **beta contribution** loop and the post-outage GitHub mirror/export |
+
 ## What must be proven before `forge_canonical = true`
 
 The following is an engineering acceptance list, not a ceremonial declaration.
