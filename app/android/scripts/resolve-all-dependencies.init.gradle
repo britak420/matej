@@ -1,0 +1,23 @@
+// Used only by .github/workflows/android-dependency-verification.yml (D-0563,
+// issue #203). `gradle --write-verification-metadata` records a checksum for
+// every artifact Gradle actually downloads during the invoked tasks. Resolving
+// every resolvable configuration here makes that cover the whole dependency
+// graph (plugin classpath included) without needing the NDK, the Rust
+// toolchain or a full APK build.
+//
+// This script changes nothing about how the app builds and is not loaded by
+// the ordinary build.
+allprojects {
+    tasks.register('resolveAllDependencies') {
+        notCompatibleWithConfigurationCache('resolves configurations at execution time')
+        doLast {
+            project.configurations.matching { it.canBeResolved }.all { cfg ->
+                try {
+                    cfg.incoming.artifactView { view -> view.lenient = true }.files.files.size()
+                } catch (Throwable t) {
+                    logger.warn("could not resolve ${project.path}:${cfg.name}: ${t.class.simpleName}")
+                }
+            }
+        }
+    }
+}
