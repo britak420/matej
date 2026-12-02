@@ -11,12 +11,22 @@ allprojects {
     tasks.register('resolveAllDependencies') {
         notCompatibleWithConfigurationCache('resolves configurations at execution time')
         doLast {
+            // Any configuration that cannot be fully resolved fails the run
+            // instead of being skipped: a skipped one would leave its
+            // artifacts out of the metadata, and the later strict build would
+            // fail the moment they resolve. A partial file must never be
+            // produced as if it were complete.
+            def failures = []
             project.configurations.matching { it.canBeResolved }.all { cfg ->
                 try {
-                    cfg.incoming.artifactView { view -> view.lenient = true }.files.files.size()
+                    cfg.incoming.files.files.size()
                 } catch (Throwable t) {
-                    logger.warn("could not resolve ${project.path}:${cfg.name}: ${t.class.simpleName}")
+                    failures << "${project.path}:${cfg.name}: ${t.class.simpleName}: ${t.message?.readLines()?.first()}"
                 }
+            }
+            if (!failures.isEmpty()) {
+                throw new GradleException(
+                    "dependency resolution incomplete, refusing to write metadata:\n  " + failures.join("\n  "))
             }
         }
     }

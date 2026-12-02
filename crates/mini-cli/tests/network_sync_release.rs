@@ -673,3 +673,39 @@ fn a_release_reaches_install_on_a_peer_that_never_shared_a_filesystem() {
     assert!(agreed.contains("peers served the same closure"), "{agreed}");
     assert_eq!(fs::read(&out).unwrap(), artifact_bytes);
 }
+
+#[test]
+fn a_repeated_peer_is_refused_before_any_network_use() {
+    // One endpoint listed twice is one source consulted twice; it must not be
+    // able to corroborate itself (D-0562). The check runs before any connect.
+    let home = tempdir("dup-home");
+    let store = tempdir("dup-store");
+    let out = tempdir("dup-out").join("release.bin");
+    let args: Vec<String> = [
+        "--home",
+        home.to_str().unwrap(),
+        "--store",
+        store.to_str().unwrap(),
+        "release",
+        "retrieve",
+        "not-consulted",
+        "spine-over-sync",
+        "--branch",
+        "main",
+        "--peer",
+        "127.0.0.1:9",
+        "--peer",
+        "127.0.0.1:9",
+        "--output",
+        out.to_str().unwrap(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let err = mini_cli::run(&args).expect_err("a repeated peer must be refused");
+    assert!(
+        err.to_string().contains("more than once"),
+        "unexpected error: {err}"
+    );
+    assert!(!out.exists());
+}

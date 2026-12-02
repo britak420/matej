@@ -3,7 +3,7 @@
     "crates": 98,
     "files": 1390,
     "headings": 4570,
-    "rust_symbols": 16547
+    "rust_symbols": 16549
   },
   "crates": {
     "askama_derive": {
@@ -1001,7 +1001,7 @@
       "title": "Issue #203 (hub #196): generate Gradle dependency-verification metadata for"
     },
     {
-      "bytes": 12317,
+      "bytes": 13203,
       "group": "ci",
       "headings": [
         {
@@ -1166,9 +1166,9 @@
         "true",
         "android_home"
       ],
-      "lines": 282,
+      "lines": 296,
       "path": ".github/workflows/android-reproducibility.yml",
-      "sha256": "a311bc802a0f0b7f1270a016ba51e78b9a1bf61f6d153ede4dcb825b0e31e127",
+      "sha256": "1702c306e6bf27f02988623c5a44698ca6460dcbf2fa8f563502532d99ffa4ec",
       "symbols": [],
       "title": "Android beta slice 9 (issue #205, hub #196): SPEC-11's verified-"
     },
@@ -23801,38 +23801,38 @@
       "title": "use std::path::Path;"
     },
     {
-      "bytes": 7178,
+      "bytes": 7669,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
         "peer",
         "completeness",
         "peers",
-        "served",
         "one",
+        "served",
         "closure",
         "what",
         "objectid",
         "clone",
+        "iter",
         "peerclosure",
         "shortfall",
         "objects",
         "missing",
-        "singlepeerunverified",
         "shortfalls",
-        "iter",
+        "collect",
         "corroboration",
-        "assess",
         "release",
         "still",
+        "same",
         "device",
+        "hashset",
         "vec",
-        "union",
-        "did"
+        "union"
       ],
-      "lines": 203,
+      "lines": 215,
       "path": "crates/mini-cli/src/corroboration.rs",
-      "sha256": "cfc8c131739aab4020316e410fb4e2313fa24537a5c24e37593a45687d6adaa4",
+      "sha256": "3edea806328ce592894deb91272f48a5767a4d99d801662cfe3cc8f4e38f89bb",
       "symbols": [
         {
           "kind": "struct",
@@ -23866,47 +23866,52 @@
         },
         {
           "kind": "mod",
-          "line": 96,
+          "line": 99,
           "name": "tests"
         },
         {
           "kind": "fn",
-          "line": 102,
+          "line": 105,
           "name": "id"
         },
         {
           "kind": "fn",
-          "line": 116,
+          "line": 119,
           "name": "peer"
         },
         {
           "kind": "fn",
-          "line": 124,
+          "line": 127,
           "name": "a_single_peer_is_never_called_corroborated"
         },
         {
           "kind": "fn",
-          "line": 134,
+          "line": 137,
+          "name": "the_same_peer_listed_twice_never_corroborates_itself"
+        },
+        {
+          "kind": "fn",
+          "line": 146,
           "name": "identical_closures_corroborate_regardless_of_order"
         },
         {
           "kind": "fn",
-          "line": 143,
+          "line": 155,
           "name": "a_withholding_peer_is_named_with_how_much_it_withheld"
         },
         {
           "kind": "fn",
-          "line": 161,
+          "line": 173,
           "name": "disagreement_in_both_directions_names_both_peers"
         },
         {
           "kind": "fn",
-          "line": 182,
+          "line": 194,
           "name": "agreeing_on_a_truncated_history_is_the_documented_residual"
         },
         {
           "kind": "fn",
-          "line": 194,
+          "line": 206,
           "name": "labels_are_stable"
         }
       ],
@@ -25564,7 +25569,7 @@
       "title": "use std::path::Path;"
     },
     {
-      "bytes": 15428,
+      "bytes": 15988,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
@@ -25593,9 +25598,9 @@
         "as_str",
         "release_id"
       ],
-      "lines": 435,
+      "lines": 447,
       "path": "crates/mini-cli/src/release.rs",
-      "sha256": "f6531404c0ac0448c3c52f3cf280345dc56e625f02f8cc43357da4f95d761ff2",
+      "sha256": "d00e2402a0b1d552d3fb0c931f277b37882e122d86c867166bb25667cd0ef30f",
       "symbols": [
         {
           "kind": "fn",
@@ -25644,12 +25649,12 @@
         },
         {
           "kind": "fn",
-          "line": 397,
+          "line": 409,
           "name": "serve"
         },
         {
           "kind": "fn",
-          "line": 410,
+          "line": 422,
           "name": "list"
         }
       ],
@@ -29688,7 +29693,7 @@
       "title": "use std::fs;"
     },
     {
-      "bytes": 22163,
+      "bytes": 23187,
       "group": "crate:mini-cli",
       "headings": [],
       "keywords": [
@@ -29717,9 +29722,9 @@
         "real_now_ms",
         "release"
       ],
-      "lines": 676,
+      "lines": 712,
       "path": "crates/mini-cli/tests/network_sync_release.rs",
-      "sha256": "e0642e7030d038ec9fa68fe0cf945eb9342dd331edc083024e9ec3772f8c28ba",
+      "sha256": "765e39c11a12cae3a90e060b1b13f76db56341f26f4ba209d2b86ae65151cb39",
       "symbols": [
         {
           "kind": "fn",
@@ -29770,6 +29775,11 @@
           "kind": "fn",
           "line": 95,
           "name": "a_release_reaches_install_on_a_peer_that_never_shared_a_filesystem"
+        },
+        {
+          "kind": "fn",
+          "line": 678,
+          "name": "a_repeated_peer_is_refused_before_any_network_use"
         }
       ],
       "title": "use std::fs;"
@@ -118398,7 +118408,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1657005,
+      "bytes": 1657533,
       "group": "docs",
       "headings": [
         {
@@ -118830,7 +118840,7 @@
       ],
       "lines": 26898,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "7cdba4d536adc83cc7c53eac6bc3dff5b384bbcca8b18a743c4a3ce9c6208582",
+      "sha256": "1ef8a1a0ac847d50e52bc55a087c1e72bbc3417488e5907743779b52531162a4",
       "symbols": [],
       "title": "Decision Log"
     },
@@ -119044,7 +119054,7 @@
       "title": "The Mininet Failure Book"
     },
     {
-      "bytes": 10368,
+      "bytes": 10510,
       "group": "docs",
       "headings": [
         {
@@ -119094,29 +119104,29 @@
         "coded",
         "forge",
         "evidence",
-        "contribution",
         "finding",
         "matrix",
+        "contribution",
+        "cli",
+        "review",
         "bootstrap",
         "work",
         "issue",
-        "cli",
         "claim",
-        "review",
         "grant",
         "sync",
         "surface",
         "mini-forge",
         "task",
         "native",
-        "acceptance",
         "index",
         "true",
-        "path"
+        "path",
+        "workflow"
       ],
       "lines": 126,
       "path": "docs/FORGE_BETA_MIGRATION.md",
-      "sha256": "83cdd5291f0700ba8ab95d4ba8181a30d19430e0f80796a1f31cc618d14a3741",
+      "sha256": "a9449ec9f92b98ab19fb315f27ab283cc55a5993dbdaa4cab1cb36638e575a88",
       "symbols": [],
       "title": "Open Beta -> Forge migration matrix"
     },

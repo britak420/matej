@@ -294,6 +294,18 @@ pub fn retrieve(
     if peers.is_empty() {
         return Err(CliError::Usage("--peer required".to_string()));
     }
+    // A repeated endpoint is one source consulted twice. Refuse it rather than
+    // let it look like corroboration. (Two different spellings of the same
+    // host cannot be detected here; choosing independent peers is the owner's
+    // responsibility, see D-0562.)
+    let mut seen = std::collections::HashSet::new();
+    for peer in peers {
+        if !seen.insert(peer.trim()) {
+            return Err(CliError::Usage(format!(
+                "--peer {peer} is given more than once; corroboration needs distinct peers"
+            )));
+        }
+    }
     let release_id = ObjectId::parse(release_ref).map_err(|e| CliError::Object(e.to_string()))?;
     let mut closures = Vec::with_capacity(peers.len());
     let mut received = 0usize;

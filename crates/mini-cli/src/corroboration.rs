@@ -70,7 +70,10 @@ impl Completeness {
 /// with how many objects they lacked. The comparison is on object ids, which
 /// are content addresses, so equal ids are byte-identical objects.
 pub fn assess(peers: &[PeerClosure]) -> Completeness {
-    if peers.len() < 2 {
+    // The same endpoint listed twice is one source consulted twice, not two
+    // independent sources, so it cannot corroborate itself.
+    let distinct: HashSet<&str> = peers.iter().map(|p| p.peer.as_str()).collect();
+    if distinct.len() < 2 {
         return Completeness::SinglePeerUnverified;
     }
     let union: HashSet<&ObjectId> = peers.iter().flat_map(|p| p.closure.iter()).collect();
@@ -128,6 +131,15 @@ mod tests {
             Completeness::SinglePeerUnverified
         );
         assert_eq!(assess(&[]), Completeness::SinglePeerUnverified);
+    }
+
+    #[test]
+    fn the_same_peer_listed_twice_never_corroborates_itself() {
+        let (a, b) = (id(1), id(2));
+        assert_eq!(
+            assess(&[peer("p1", &[&a, &b]), peer("p1", &[&a, &b])]),
+            Completeness::SinglePeerUnverified
+        );
     }
 
     #[test]
