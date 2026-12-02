@@ -7,6 +7,16 @@
 //
 // This script changes nothing about how the app builds and is not loaded by
 // the ordinary build.
+// AGP registers its per-variant tasks lazily and modifies some configurations
+// (for example `androidApis`) while creating them. Resolving a configuration
+// before that has happened makes AGP fail with "Cannot mutate the usage of
+// configuration ... after the configuration was resolved". Realizing every
+// registered task once all projects are evaluated lets AGP finish its own
+// setup first; only then does `resolveAllDependencies` resolve anything.
+gradle.projectsEvaluated {
+    gradle.rootProject.allprojects { p -> p.tasks.toList() }
+}
+
 allprojects {
     tasks.register('resolveAllDependencies') {
         notCompatibleWithConfigurationCache('resolves configurations at execution time')
