@@ -125537,7 +125537,7 @@
       "title": "Mininet social network product contract"
     },
     {
-      "bytes": 225933,
+      "bytes": 227232,
       "group": "docs",
       "headings": [
         {
@@ -125757,9 +125757,9 @@
         "read-only",
         "top"
       ],
-      "lines": 3402,
+      "lines": 3424,
       "path": "docs/STATUS.md",
-      "sha256": "f1b9741a66bd1f6b537f439398bee4ee8efc80b3addff8c6ebfa424d5183b267",
+      "sha256": "f1376621b6dff3dbebb68eec5efa598cfb42c78939f544de91ef9dca0fecbb8f",
       "symbols": [],
       "title": "Implementation status"
     },

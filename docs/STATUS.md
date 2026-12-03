@@ -3363,7 +3363,7 @@ forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
 public service and the browser adapter, starts offline, prints a single-use
 launch URL and shuts down (killing Tor) when the owner presses Stop. While
 offline it starts nothing; enabling starts Tor, waits for its port, and stops the
-node with an error if Tor dies. 141 library tests plus 10 binary tests that drive
+node with an error if Tor dies. 153 library tests plus 11 binary tests that drive
 the real binary against **stand-in `tor` scripts**. **No live Tor test**; the node holds only publisher-level signing keys (`--signer`), the persona root
 is used only by the offline `mini-anon-owner` tool, approved posts are durable
 with a withdrawal tombstone, and locator sequences come from a durable counter
@@ -3393,6 +3393,28 @@ operators must still deliver the new file to readers. A zero-object publication
 unpublishes instead of claiming an empty approved view. The publication
 journal rejects torn records, and a live owner holds an exclusive filesystem
 lock to prevent concurrent writers from overwriting withdrawals.
+
+**Open work for the anonymous node, in order (chief-engineer list):**
+
+1. **Real-Tor two-host harness** (P0): fresh bootstrap, onion publication,
+   remote read, loss and restoration of connectivity, shutdown; Tor "ready" must
+   mean bootstrapped and onion-reachable, not "process alive and port open".
+2. **OS-level egress enforcement and packet-capture leak tests** (P0): a source
+   scan is not a network sandbox.
+3. **Independent review, fuzzing and fault injection** (P0) of frames, locators,
+   key histories, HTTP parsing and the inbox, on the final head.
+4. **Typed integration with the existing `mini-app-service` Core and a real
+   vault or hardware-backed signer** (P1): one application authority, no
+   plaintext development key files.
+5. **Delivery of locators, key histories and retirement proofs** (P1): readers
+   obtain verified updates without copying files and without a central
+   directory.
+6. **Runtime withdrawal and compromise-recovery UX** (P1): `--withdraw` and the
+   offline tool currently need a restart because the publication store holds an
+   exclusive lock; the node should accept a withdrawal while running.
+7. **`mininet://` URI handling, installer and onboarding** (P1).
+8. **Physical-device and multi-hop acceptance matrix** (P2; Android beta, #196,
+   #335).
 
 **Draft status only:** PR #448 requires full workspace fmt, clippy, tests,
 repository index regeneration, CI and independent review. This is **not**
