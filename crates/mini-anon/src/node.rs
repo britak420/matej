@@ -36,9 +36,12 @@
 //! timeouts, and ends on global stop. One-at-a-time is a deliberate
 //! simplification, not a performance claim.
 //!
-//! Not here: building the export view from a store or persona (the owner does
-//! that and calls [`AnonNode::publish`]), per-OS secrets, URI handlers, OS
-//! egress rules, and any live-Tor test.
+//! The node holds no keys. Signing goes through [`crate::owner::OwnerAuthority`],
+//! which the node never sees; the owner's explicit approval list reaches the
+//! node as already-signed objects ([`AnonNode::replace_published`]).
+//!
+//! Not here: building the approval list from a store, per-OS secrets, URI
+//! handlers, OS egress rules, and any live-Tor test.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -48,13 +51,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use did_mini::{verify_delegation, FreshnessPins, Kel};
+use did_mini::{verify_delegation, Did, FreshnessPins, Kel};
 use mini_bearer::TcpBearer;
+use mini_objects::{Object, ObjectId};
 
 use crate::adapter::LocalCore;
-use crate::export::{ExportPolicyHandle, PublicExportView, ReadBudget};
+use crate::export::{
+    ExportPolicyHandle, ObjectRead, PublicExportBuilder, PublicExportView, ReadBudget,
+};
 use crate::locator::{LocatorBundle, LocatorPins, VerifiedServiceLocator};
 use crate::name::{MininetLink, PersonaLabel};
+use crate::persona::RetirementManifest;
 use crate::profile::{
     AnonymousConnector, DeadlineGuard, HostingGate, IsolationContext, NetworkBroker,
     NetworkProfile, OperationBudget, Purpose,
@@ -81,6 +88,10 @@ struct Contact {
     locator: VerifiedServiceLocator,
     persona_kel: Kel,
     delegate_kel: Kel,
+    /// Retired publishers of this persona, each with the persona root's
+    /// signed endorsement of specific objects. Held in memory only: the owner
+    /// supplies them again after a restart.
+    retired: Vec<(RetirementManifest, Kel)>,
 }
 
 impl Contact {
@@ -378,15 +389,74 @@ impl<C: AnonymousConnector> AnonNode<C> {
         };
         pins.save(&self.pins_path)?;
         let key = PersonaLabel::from_did(verified.persona())?.hostname();
+        let retired = contacts
+            .get(&key)
+            .map(|c| c.retired.clone())
+            .unwrap_or_default();
         contacts.insert(
             key,
             Contact {
                 locator: verified,
                 persona_kel,
                 delegate_kel,
+                retired,
             },
         );
         Ok(())
+    }
+
+    /// Accept the persona root's endorsement of a *retired* publisher's
+    /// content for an existing contact, so that content can be shown as
+    /// historical. The manifest must verify against the contact's current
+    /// persona key history, name this publisher, and the publisher must really
+    /// be revoked (an active or current delegate is refused: that path is the
+    /// ordinary one). Nothing here trusts a timestamp.
+    pub fn add_retirement(&self, manifest: RetirementManifest, publisher_kel: &Kel) -> Result<()> {
+        publisher_kel.verify()?;
+        let key = PersonaLabel::from_did(&manifest.persona)?.hostname();
+        let mut inner = self.inner();
+        let contact = inner.contacts.get_mut(&key).ok_or(AnonError::NotApproved)?;
+        manifest.verify_root(&contact.persona_kel)?;
+        if publisher_kel.did() != manifest.publisher
+            || manifest.publisher == contact.locator.locator().delegate
+            || verify_delegation(&contact.persona_kel, publisher_kel).is_ok()
+        {
+            return Err(AnonError::CapabilityDenied);
+        }
+        contact
+            .retired
+            .retain(|(m, _)| m.publisher != manifest.publisher);
+        if contact.retired.len() >= crate::MAX_RETIRED_PUBLISHERS {
+            return Err(AnonError::LimitExceeded);
+        }
+        contact.retired.push((manifest, publisher_kel.clone()));
+        Ok(())
+    }
+
+    /// Replace what is published with exactly `approved` (the owner's explicit
+    /// approval list), built under this node's policy at a fresh generation.
+    /// Whatever was published stops being served first, so there is no moment
+    /// at which both are live. Every object must be public and the persona's
+    /// own (the builder checks), and everything it links to must be in the
+    /// same list.
+    pub fn replace_published(
+        &self,
+        persona: &Did,
+        approved: Vec<Object>,
+        ttl_ms: u64,
+    ) -> Result<()> {
+        let ids: Vec<ObjectId> = approved.iter().map(|o| o.id().clone()).collect();
+        let now = (self.clock)();
+        self.unpublish();
+        let view = PublicExportBuilder::build(
+            persona,
+            &ids,
+            &ApprovedObjects(approved),
+            &self.policy,
+            now,
+            now.saturating_add(ttl_ms),
+        )?;
+        self.publish(view)
     }
 
     /// How many contacts are currently usable.
@@ -406,6 +476,18 @@ impl<C: AnonymousConnector> AnonNode<C> {
         self.policy.stop();
     }
 }
+
+/// The explicit approval list as an object source.
+struct ApprovedObjects(Vec<Object>);
+
+impl ObjectRead for ApprovedObjects {
+    fn read_object(&self, id: &ObjectId) -> Result<Option<Object>> {
+        Ok(self.0.iter().find(|o| o.id() == id).cloned())
+    }
+}
+
+/// Marker shown with content from a retired publisher.
+const HISTORICAL_MARKER: &str = "[retired publisher, endorsed by the persona root] ";
 
 fn shown(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
@@ -470,25 +552,43 @@ impl<C: AnonymousConnector + Send + Sync + 'static> LocalCore for AnonNode<C> {
                 // Before anything is shown as this persona's, the signature and
                 // delegation must verify against the contact's key histories,
                 // and the signer must be the delegate the locator named.
+                let mut historical = Vec::with_capacity(batch.objects.len());
                 for o in &batch.objects {
-                    if o.author_device != locator.locator().delegate
-                        || mini_objects::verify_provenance(
+                    let current = o.author_device == locator.locator().delegate
+                        && mini_objects::verify_provenance(
                             o,
                             &contact.persona_kel,
                             &contact.delegate_kel,
                         )
-                        .is_err()
-                    {
+                        .is_ok();
+                    if current {
+                        historical.push(false);
+                        continue;
+                    }
+                    // Not from the current delegate: shown only if the persona
+                    // root endorsed this exact object from a retired publisher.
+                    let endorsed = contact
+                        .retired
+                        .iter()
+                        .any(|(m, k)| m.verify_object(o, &contact.persona_kel, k).is_ok());
+                    if !endorsed {
                         return Err(AnonError::NotApproved);
                     }
+                    historical.push(true);
                 }
                 Ok(batch
                     .objects
                     .iter()
-                    .map(|o| {
+                    .zip(historical)
+                    .map(|(o, old)| {
                         let text = match &o.payload {
                             mini_objects::Payload::Public(bytes) => shown(bytes),
                             mini_objects::Payload::Encrypted(_) => String::new(),
+                        };
+                        let text = if old {
+                            format!("{HISTORICAL_MARKER}{text}")
+                        } else {
+                            text
                         };
                         (o.id().as_str().to_string(), text)
                     })
@@ -1342,6 +1442,133 @@ mod tests {
         let reloaded = LocatorPins::load(&d.join("locator-pins.bin")).unwrap();
         assert_eq!(reloaded.conflicts().len(), 1);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_retired_publishers_content_is_shown_only_with_the_roots_endorsement() {
+        use crate::persona::Persona;
+        let mut p = Persona::create().unwrap();
+        let did = p.did();
+        let post = |p: &Persona, text: &str| {
+            ObjectBuilder::new(ObjectType::POST)
+                .payload(Payload::Public(text.as_bytes().to_vec()))
+                .sign(&p.did(), p.publisher().unwrap())
+                .unwrap()
+        };
+        let old_post = post(&p, "from the old publisher");
+        let other_old = post(&p, "never endorsed");
+        let old_kel = p.publisher_kel().unwrap();
+        p.revoke_publisher().unwrap();
+        p.replace_publisher().unwrap();
+        let new_post = post(&p, "from the new publisher");
+        let publisher_ctl = p.publisher().unwrap();
+        let locator = ServiceLocatorV1::issue(
+            NET,
+            &did,
+            publisher_ctl,
+            ServiceRole::PublicRead,
+            1,
+            OnionV3Endpoint::from_public_key([4; 32], 80).unwrap(),
+            1,
+            NOW - 1,
+            NOW + 600_000,
+        )
+        .unwrap();
+        let bundle = LocatorBundle::new(&locator, &p.root_kel(), &publisher_ctl.kel()).unwrap();
+
+        // The publisher serves all three approved objects.
+        let publisher = node("hist-pub", "127.0.0.1:9");
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
+        publisher
+            .replace_published(
+                &did,
+                vec![old_post.clone(), other_old.clone(), new_post.clone()],
+                600_000,
+            )
+            .unwrap();
+        let (addr, stop, service) = start_service(&publisher);
+        let reader = AnonNode::new(NET, dir("hist-read"), Direct(addr), clock).unwrap();
+        reader.add_contact(&bundle).unwrap();
+        reader.set_profile(NetworkProfile::AnonymousOnly);
+        let link_to = |o: &Object| MininetLink {
+            persona: PersonaLabel::from_did(&did).unwrap(),
+            object: Some(o.id().clone()),
+        };
+
+        // Current content is shown; old content is not, without evidence.
+        assert_eq!(
+            reader.read(&link_to(&new_post)).unwrap()[0].1,
+            "from the new publisher"
+        );
+        assert_eq!(
+            reader.read(&link_to(&old_post)).unwrap_err(),
+            AnonError::NotApproved
+        );
+
+        // The root endorses exactly one old object.
+        let manifest = p
+            .endorse_retired_content(&old_kel.did(), std::slice::from_ref(old_post.id()), NOW)
+            .unwrap();
+        // A stranger's endorsement, and the *current* delegate as "retired",
+        // are refused.
+        let stranger = Persona::create().unwrap();
+        let mut s2 = Persona::create().unwrap();
+        let s2_kel = s2.publisher_kel().unwrap();
+        s2.revoke_publisher().unwrap();
+        let foreign = s2
+            .endorse_retired_content(&s2_kel.did(), std::slice::from_ref(old_post.id()), NOW)
+            .unwrap();
+        assert!(reader.add_retirement(foreign, &s2_kel).is_err());
+        assert!(reader
+            .add_retirement(manifest.clone(), &stranger.root_kel())
+            .is_err());
+        assert!(reader
+            .add_retirement(manifest.clone(), &publisher_ctl.kel())
+            .is_err());
+        reader.add_retirement(manifest, &old_kel).unwrap();
+
+        let shown_old = reader.read(&link_to(&old_post)).unwrap();
+        assert!(
+            shown_old[0].1.starts_with(HISTORICAL_MARKER),
+            "{:?}",
+            shown_old
+        );
+        assert!(shown_old[0].1.ends_with("from the old publisher"));
+        // The object the root did not name stays refused, though the same
+        // revoked key signed it.
+        assert_eq!(
+            reader.read(&link_to(&other_old)).unwrap_err(),
+            AnonError::NotApproved
+        );
+        // Current content is unaffected and unmarked.
+        assert_eq!(
+            reader.read(&link_to(&new_post)).unwrap()[0].1,
+            "from the new publisher"
+        );
+        stop.store(true, Ordering::SeqCst);
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn replacing_what_is_published_withdraws_the_old_snapshot_first() {
+        let w = world();
+        let node = node("replace", "127.0.0.1:9");
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        node.replace_published(&w.persona, vec![w.object.clone()], 600_000)
+            .unwrap();
+        let first = node.public_host().current(clock).unwrap().0;
+        assert!(first.is_live(NOW));
+        // Replacing revokes the old snapshot a connection may still hold.
+        node.replace_published(&w.persona, vec![w.object.clone()], 600_000)
+            .unwrap();
+        assert!(!first.is_live(NOW), "the superseded snapshot must be dead");
+        assert!(node.public_host().current(clock).unwrap().0.is_live(NOW));
+        // Someone else's objects are refused and nothing stays published.
+        let stranger = Controller::incept_single_from_seeds(&[70; 32], &[71; 32]).unwrap();
+        assert!(node
+            .replace_published(&stranger.did(), vec![w.object.clone()], 600_000)
+            .is_err());
+        assert!(node.public_host().current(clock).is_none());
     }
 
     #[test]

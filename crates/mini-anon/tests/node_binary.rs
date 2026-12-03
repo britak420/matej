@@ -95,6 +95,8 @@ fn spawn_with_socks(s: &Setup, socks: u16, extra: &[&str]) -> Child {
 struct Session {
     ui: u16,
     service: Option<u16>,
+    /// `persona:`, `post:` and `locator:` lines printed at startup.
+    info: Vec<(String, String)>,
     command: Box<dyn Fn(&str) -> String>,
 }
 
@@ -103,6 +105,7 @@ struct Session {
 fn login(child: &mut Child) -> Session {
     let mut lines = BufReader::new(child.stdout.take().unwrap());
     let mut service = None;
+    let mut info = Vec::new();
     let url = loop {
         let mut line = String::new();
         lines.read_line(&mut line).unwrap();
@@ -110,6 +113,12 @@ fn login(child: &mut Child) -> Session {
             service = Some(p.parse::<u16>().unwrap());
         } else if let Some(u) = line.trim().strip_prefix("launch: ") {
             break u.to_string();
+        } else if let Some((k, v)) = line
+            .trim()
+            .split_once(": ")
+            .filter(|(k, _)| ["persona", "post", "locator"].contains(k))
+        {
+            info.push((k.to_string(), v.to_string()));
         } else {
             panic!("unexpected startup output: {line:?}");
         }
@@ -175,6 +184,7 @@ fn login(child: &mut Child) -> Session {
     Session {
         ui,
         service,
+        info,
         command: Box::new(move |body: &str| {
             http(
                 ui,
@@ -412,5 +422,187 @@ fn a_relative_state_dir_works_and_an_oversized_contact_file_is_refused() {
     let status = wait_exit(&mut child);
     assert_eq!(status.code(), Some(2));
     assert!(stderr_of(&mut child).contains("too large"));
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+/// What a browser's `encodeURIComponent` produces.
+fn encode_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// A stand-in for Tor's SOCKS listener: speaks just enough SOCKS5 (user/pass
+/// auth, domain CONNECT) and relays every connection to `target`, whatever
+/// onion name was asked for. It models the *path*, not Tor.
+fn relay(client: &mut TcpStream, target: u16) -> std::io::Result<()> {
+    client.set_nonblocking(false)?;
+    let mut b = [0u8; 2];
+    client.read_exact(&mut b)?;
+    let mut methods = vec![0u8; b[1] as usize];
+    client.read_exact(&mut methods)?;
+    client.write_all(&[5, 2])?;
+    client.read_exact(&mut b)?; // ver, ulen
+    let mut user_and_plen = vec![0u8; b[1] as usize + 1];
+    client.read_exact(&mut user_and_plen)?;
+    let mut pass = vec![0u8; *user_and_plen.last().unwrap() as usize];
+    client.read_exact(&mut pass)?;
+    client.write_all(&[1, 0])?;
+    let mut head = [0u8; 5];
+    client.read_exact(&mut head)?; // ver cmd rsv atyp len
+    let mut rest = vec![0u8; head[4] as usize + 2];
+    client.read_exact(&mut rest)?;
+    client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
+    let up = TcpStream::connect(("127.0.0.1", target))?;
+    let (mut c2, mut u2) = (client.try_clone()?, up.try_clone()?);
+    let t = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut c2, &mut &up);
+        // Like a closed circuit: the far end sees EOF when the client leaves.
+        let _ = up.shutdown(std::net::Shutdown::Both);
+    });
+    let _ = std::io::copy(&mut u2, client);
+    let _ = t.join();
+    Ok(())
+}
+
+fn forward_socks(
+    listener: TcpListener,
+    target: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::sync::atomic::Ordering;
+    listener.set_nonblocking(true).unwrap();
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((mut client, _)) => {
+                std::thread::spawn(move || {
+                    let _ = relay(&mut client, target);
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+#[test]
+fn two_real_nodes_publish_and_read_content_end_to_end_over_a_stand_in_socks_path() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _serial = serial();
+
+    // Publisher: owner mode signs a post and a locator for the onion address
+    // its (stand-in) Tor "created".
+    let host = mini_anon::OnionV3Endpoint::from_public_key([4; 32], 80)
+        .unwrap()
+        .hostname();
+    let script = format!(
+        "#!/bin/sh\nd=$(dirname \"$2\")\nmkdir -p \"$d/hidden-service\"\necho '{host}' > \"$d/hidden-service/hostname\"\nexec sleep 60\n"
+    );
+    let a = setup("e2e-pub", &script);
+    let locator = a.dir.join("locator.bin");
+    let mut publisher = spawn(
+        &a,
+        &[
+            "--enable-anonymous",
+            "--owner",
+            "--post",
+            "hello <b>world</b> & friends",
+            "--write-locator",
+            locator.to_str().unwrap(),
+        ],
+    );
+    let pub_session = login(&mut publisher);
+    let find = |k: &str| {
+        pub_session
+            .info
+            .iter()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("no {k} line: {:?}", pub_session.info))
+    };
+    let (persona_link, post_link) = (find("persona"), find("post"));
+    assert!(locator.exists(), "the locator file is written");
+    // The persona file exists and is in an owner-only directory.
+    let secret = a.dir.join("state/owner/persona.secret");
+    assert!(secret.exists());
+    assert_eq!(
+        std::fs::metadata(secret.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    // Reader: key-free (no --owner), pointed at the publisher's service port
+    // through a SOCKS stand-in, with the publisher's locator as its contact.
+    let b = setup("e2e-read", "#!/bin/sh\nexec sleep 60\n");
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let fwd = {
+        let l = b.socks.try_clone().unwrap();
+        let (target, stop) = (pub_session.service.unwrap(), stop.clone());
+        std::thread::spawn(move || forward_socks(l, target, stop))
+    };
+    let mut reader = spawn(
+        &b,
+        &["--enable-anonymous", "--contact", locator.to_str().unwrap()],
+    );
+    let reader_session = login(&mut reader);
+    assert!(reader_session.info.is_empty(), "a reader holds no persona");
+    assert!(
+        !b.dir.join("state/owner").exists(),
+        "a reader makes no keys"
+    );
+
+    // Exactly what the shipped page sends.
+    let listing =
+        (reader_session.command)(&format!("op=read&link={}", encode_component(&persona_link)));
+    assert!(listing.starts_with("HTTP/1.1 200"), "{listing}");
+    let post_id = post_link.rsplit('/').next().unwrap();
+    assert!(listing.contains(post_id), "{listing}");
+    let post = (reader_session.command)(&format!("op=read&link={}", encode_component(&post_link)));
+    assert!(post.starts_with("HTTP/1.1 200"), "{post}");
+    // Markup is carried as inert, escaped text.
+    assert!(
+        post.contains("hello \\u003cb\\u003eworld\\u003c/b\\u003e \\u0026 friends"),
+        "{post}"
+    );
+
+    // Stopping the publisher ends hosting; the reader's next read fails.
+    assert!((pub_session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut publisher).success());
+    let after = (reader_session.command)(&format!("op=read&link={}", encode_component(&post_link)));
+    assert!(!after.starts_with("HTTP/1.1 200"), "{after}");
+
+    assert!((reader_session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut reader).success());
+    stop.store(true, Ordering::SeqCst);
+    fwd.join().unwrap();
+    let _ = std::fs::remove_dir_all(&a.dir);
+    let _ = std::fs::remove_dir_all(&b.dir);
+}
+
+#[test]
+fn owner_options_are_validated_and_a_reader_never_creates_keys() {
+    let _serial = serial();
+    let s = setup("owner-args", "#!/bin/sh\nexec sleep 60\n");
+    for extra in [
+        &["--post", "x"][..],                          // needs --owner
+        &["--write-locator", "/tmp/x"][..],            // needs --owner
+        &["--owner", "--write-locator", "/tmp/x"][..], // needs --enable-anonymous
+    ] {
+        let mut child = spawn(&s, extra);
+        let status = wait_exit(&mut child);
+        assert!(!status.success(), "{extra:?}");
+        assert!(stderr_of(&mut child).contains("need"), "{extra:?}");
+    }
+    assert!(!s.dir.join("state/owner").exists());
     let _ = std::fs::remove_dir_all(&s.dir);
 }

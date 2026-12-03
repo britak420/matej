@@ -60,7 +60,8 @@ pub mod locator;
 pub mod name;
 pub mod node;
 pub mod onion;
-pub mod persona;
+pub mod owner;
+mod persona;
 pub mod profile;
 pub mod proto;
 pub mod service;
@@ -82,7 +83,10 @@ pub use locator::{
 pub use name::{MininetLink, PersonaLabel, Petnames};
 pub use node::{serve_public, serve_public_with_deadline, AnonNode, PublicHost, MAX_STORED_KELS};
 pub use onion::OnionV3Endpoint;
-pub use persona::{Persona, PersonaSecrets};
+pub use persona::{
+    Persona, PersonaSecrets, RetirementManifest, MAX_MANIFEST_BYTES, MAX_MANIFEST_OBJECTS,
+    MAX_RETIRED_PUBLISHERS,
+};
 pub use profile::{
     AnonymousConnector, AnonymousReadSession, HostingGate, IsolationContext, LocalGrantId,
     NetworkBroker, NetworkProfile, OperationBudget, ProfileRequirement, Purpose, QueuedIntent,
