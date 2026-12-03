@@ -175,7 +175,19 @@ impl<C: AnonymousConnector> AnonNode<C> {
     /// pin that was relied on.
     pub fn add_contact(&mut self, bundle: &LocatorBundle) -> Result<()> {
         let now = (self.clock)();
-        let verified = bundle.verify(self.network_id, now, &mut self.freshness, &mut self.pins)?;
+        let verified =
+            match bundle.verify(self.network_id, now, &mut self.freshness, &mut self.pins) {
+                Ok(v) => v,
+                Err(e) => {
+                    // A validly signed equivocation is recorded as evidence in the
+                    // pins; make that durable before reporting the rejection so a
+                    // restart cannot lose it.
+                    if e == AnonError::SequenceConflict {
+                        self.pins.save(&self.pins_path)?;
+                    }
+                    return Err(e);
+                }
+            };
         let persona_kel = Kel::from_bytes(&bundle.persona_kel)?;
         let delegate_kel = Kel::from_bytes(&bundle.delegate_kel)?;
         self.pins.save(&self.pins_path)?;
@@ -936,5 +948,49 @@ mod tests {
         // And the loop is free again for an honest client.
         stop.store(true, Ordering::SeqCst);
         service.join().unwrap();
+    }
+
+    #[test]
+    fn equivocation_evidence_is_durable_even_though_the_contact_is_rejected() {
+        let w = world();
+        let d = dir("evidence");
+        let mut node = AnonNode::new(
+            NET,
+            d.clone(),
+            Direct("127.0.0.1:9".parse().unwrap()),
+            clock,
+        )
+        .unwrap();
+        node.add_contact(&w.bundle).unwrap();
+        // A second validly signed record at the same sequence, different bytes.
+        let mut persona = Controller::incept_single_from_seeds(&[21; 32], &[22; 32]).unwrap();
+        let delegate =
+            Controller::incept_device_single_from_seeds(&persona.did(), &[23; 32], &[24; 32])
+                .unwrap();
+        persona
+            .delegate_device(&delegate.did(), Capabilities::SIGN.with(Capabilities::POST))
+            .unwrap();
+        let rival = ServiceLocatorV1::issue(
+            NET,
+            &persona.did(),
+            &delegate,
+            ServiceRole::PublicRead,
+            1,
+            OnionV3Endpoint::from_public_key([5; 32], 80).unwrap(),
+            1,
+            NOW - 1,
+            NOW + 600_000,
+        )
+        .unwrap();
+        let rival = LocatorBundle::new(&rival, &persona.kel(), &delegate.kel()).unwrap();
+        assert_eq!(
+            node.add_contact(&rival).unwrap_err(),
+            AnonError::SequenceConflict
+        );
+        drop(node);
+        // After a restart the evidence is still there.
+        let reloaded = LocatorPins::load(&d.join("locator-pins.bin")).unwrap();
+        assert_eq!(reloaded.conflicts().len(), 1);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

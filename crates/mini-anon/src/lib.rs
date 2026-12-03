@@ -77,6 +77,7 @@ pub use export::{
 };
 pub use locator::{
     LocatorBundle, LocatorPins, ServiceLocatorV1, ServiceRole, VerifiedServiceLocator,
+    MAX_BUNDLE_BYTES,
 };
 pub use name::{MininetLink, PersonaLabel, Petnames};
 pub use node::{serve_public, serve_public_with_deadline, AnonNode, ViewSlot};

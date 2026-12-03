@@ -139,7 +139,14 @@ pub fn list_approved(
         persona: locator.persona().clone(),
     };
     match session_exchange(&mut session, &request)? {
-        PublicReadResponse::Approved(ids) => Ok(ids),
+        PublicReadResponse::Approved(ids) => {
+            // The grant's object limit binds listings too; a service cannot
+            // push thousands of entries through a small operation.
+            if ids.len() > session.max_objects() as usize {
+                return Err(AnonError::Budget);
+            }
+            Ok(ids)
+        }
         PublicReadResponse::Refused(Refusal::Unavailable) => Err(AnonError::Stopped),
         PublicReadResponse::Refused(_) => Err(AnonError::NotApproved),
         PublicReadResponse::Objects(_) => Err(AnonError::Protocol),

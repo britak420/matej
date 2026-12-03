@@ -181,7 +181,15 @@ impl TorProcess {
                 return Err(AnonError::Io("tor exited during startup".into()));
             }
             if crate::socks5::probe_loopback(self.socks, Duration::from_millis(200)) {
-                return Ok(());
+                // Something accepted the connection. If that something is not
+                // our Tor (the port was already taken, so Tor is about to
+                // exit), the process will be gone a moment later: require it
+                // to still be alive after a short settle.
+                std::thread::sleep(Duration::from_millis(250));
+                if self.is_running() {
+                    return Ok(());
+                }
+                return Err(AnonError::Io("tor exited during startup".into()));
             }
             if std::time::Instant::now() >= deadline {
                 return Err(AnonError::Io(
@@ -810,5 +818,48 @@ mod tests {
             "the whole exchange is bounded, not each read"
         );
         slow.join().unwrap();
+    }
+
+    #[test]
+    fn a_listing_larger_than_the_grants_object_limit_is_refused() {
+        let f = fixture();
+        let broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let grant = broker
+            .authorize_anonymous(
+                &f.locator,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                OperationBudget {
+                    max_objects: 2,
+                    ..budget()
+                },
+                NOW,
+            )
+            .unwrap();
+        // A service that answers a listing request with far more entries than
+        // the operation allowed.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let id = f.object.id().clone();
+        let server = thread::spawn(move || {
+            use mini_bearer::Bearer;
+            let (mut s, _) = listener.accept().unwrap();
+            serve_handshake(&mut s);
+            let mut b = TcpBearer::from_stream(s).unwrap();
+            let _ = b.recv().unwrap();
+            let reply = crate::proto::PublicReadResponse::Approved(vec![id; 5])
+                .to_bytes()
+                .unwrap();
+            b.send(&reply).unwrap();
+        });
+        let session = TorProvider::new(addr)
+            .unwrap()
+            .connect_public(&broker, &grant, &f.locator, NOW)
+            .unwrap();
+        assert_eq!(
+            list_approved(session, &f.locator).unwrap_err(),
+            AnonError::Budget
+        );
+        server.join().unwrap();
     }
 }

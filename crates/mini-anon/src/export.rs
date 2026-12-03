@@ -100,7 +100,8 @@ impl ExportPolicyHandle {
 #[derive(Debug, Clone)]
 pub struct PublicExportView {
     persona: Did,
-    objects: HashMap<ObjectId, Vec<u8>>,
+    /// Shared, immutable: cloning a view is constant-time however large it is.
+    objects: std::sync::Arc<HashMap<ObjectId, Vec<u8>>>,
     generation: u64,
     expires_at_ms: u64,
     policy: ExportPolicyHandle,
@@ -162,7 +163,7 @@ impl PublicExportBuilder {
         }
         Ok(PublicExportView {
             persona: persona.clone(),
-            objects,
+            objects: std::sync::Arc::new(objects),
             generation: policy.generation(),
             expires_at_ms,
             policy: policy.clone(),

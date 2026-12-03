@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mini_anon::adapter::{serve_loopback, Adapter};
 use mini_anon::{
     serve_public, AnonNode, HiddenServicePorts, LocatorBundle, NetworkProfile, ReadBudget,
-    TorConfig, TorProcess, TorProvider,
+    TorConfig, TorProcess, TorProvider, MAX_BUNDLE_BYTES,
 };
 
 fn now_ms() -> u64 {
@@ -59,6 +59,26 @@ struct Args {
     ready_timeout: Duration,
 }
 
+fn absolute(path: &str) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Read a contact bundle, never more than the decoder's own limit plus one
+/// byte, so a huge file or an endless FIFO cannot exhaust memory.
+fn read_bundle(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .take(MAX_BUNDLE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() > MAX_BUNDLE_BYTES {
+        return Err(format!("{}: contact file is too large", path.display()));
+    }
+    Ok(bytes)
+}
+
 fn parse(args: &[String]) -> Result<Args, String> {
     let (mut state_dir, mut tor_bin, mut tor_blake3, mut network_id) = (None, None, None, None);
     let (mut socks, mut service, mut ui) = (None, None, None);
@@ -69,8 +89,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
-            "--state-dir" => state_dir = Some(PathBuf::from(value()?)),
-            "--tor-bin" => tor_bin = Some(PathBuf::from(value()?)),
+            // Tor's configuration needs absolute paths, so resolve here rather
+            // than fail later with an opaque error.
+            "--state-dir" => state_dir = Some(absolute(&value()?)?),
+            "--tor-bin" => tor_bin = Some(absolute(&value()?)?),
             "--tor-blake3" => tor_blake3 = Some(hex32(&value()?)?),
             "--network-id" => network_id = Some(hex32(&value()?)?),
             "--socks-port" => socks = Some(value()?.parse::<u16>().map_err(|e| e.to_string())?),
@@ -99,6 +121,26 @@ fn parse(args: &[String]) -> Result<Args, String> {
     })
 }
 
+/// Bind a loopback listener on `port` (0 = pick one), never on `avoid`: Tor's
+/// SOCKS port must stay free for Tor, and with port 0 the kernel can hand back
+/// that very number. Collided listeners are held until a different port is
+/// found so the kernel cannot return the same one again.
+fn bind_avoiding(port: u16, avoid: u16) -> Result<TcpListener, String> {
+    let mut held = Vec::new();
+    for _ in 0..16 {
+        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+        let got = listener.local_addr().map_err(|e| e.to_string())?.port();
+        if got != avoid {
+            return Ok(listener);
+        }
+        if port != 0 {
+            return Err(format!("port {port} is the SOCKS port"));
+        }
+        held.push(listener);
+    }
+    Err("could not find a free port distinct from the SOCKS port".into())
+}
+
 fn run(args: Args) -> Result<(), String> {
     // The provider only remembers a loopback address; nothing is dialed or
     // started until the broker grants a read, and offline it never does.
@@ -113,21 +155,25 @@ fn run(args: Args) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     for path in &args.contacts {
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = read_bundle(path)?;
         let bundle = LocatorBundle::from_bytes(&bytes).map_err(|e| e.to_string())?;
         node.add_contact(&bundle)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let (view, policy) = (node.view_slot(), node.policy());
-    let ui = TcpListener::bind(("127.0.0.1", args.ui_port)).map_err(|e| e.to_string())?;
+    let ui = bind_avoiding(args.ui_port, args.socks_port)?;
 
     // Only an explicit opt-in starts Tor, the hidden service and the public
     // listener. An offline node performs no network activity at all.
     let mut tor: Option<Arc<Mutex<TorProcess>>> = None;
     let shutdown = Arc::new(AtomicBool::new(false));
-    let tor_died = Arc::new(AtomicBool::new(false));
+    let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let mut threads = Vec::new();
     if args.enable_anonymous {
+        // Bind the public listener first so a requested port of 0 resolves to
+        // the real port Tor must forward to.
+        let service = bind_avoiding(args.service_port, args.socks_port)?;
+        let service_port = service.local_addr().map_err(|e| e.to_string())?.port();
         let mut process = TorProcess::spawn(&TorConfig {
             tor_binary: args.tor_bin.clone(),
             tor_binary_blake3: args.tor_blake3,
@@ -135,7 +181,7 @@ fn run(args: Args) -> Result<(), String> {
             socks_port: args.socks_port,
             hidden_service: Some(HiddenServicePorts {
                 virtual_port: 80,
-                local_port: args.service_port,
+                local_port: service_port,
             }),
         })
         .map_err(|e| format!("could not start tor: {e}"))?;
@@ -145,36 +191,46 @@ fn run(args: Args) -> Result<(), String> {
         let process = Arc::new(Mutex::new(process));
         node.set_profile(NetworkProfile::AnonymousOnly);
 
-        let service =
-            TcpListener::bind(("127.0.0.1", args.service_port)).map_err(|e| e.to_string())?;
+        println!("service: {service_port}");
         {
-            let (view, policy, flag) = (view, policy.clone(), shutdown.clone());
+            let (view, policy, flag, failure) =
+                (view, policy.clone(), shutdown.clone(), failure.clone());
             threads.push(std::thread::spawn(move || {
-                let _ = serve_public(
+                // If the public service dies the onion service can no longer
+                // answer, so the whole node stops instead of reporting a
+                // profile it no longer has.
+                if let Err(e) = serve_public(
                     &service,
                     &view,
                     &policy,
                     ReadBudget::default(),
                     now_ms,
                     &flag,
-                );
+                ) {
+                    if let Ok(mut f) = failure.lock() {
+                        f.get_or_insert(format!("the public service failed: {e}"));
+                    }
+                    policy.stop();
+                }
             }));
         }
         // If Tor dies later the node stops rather than reporting a working
         // anonymous profile it no longer has.
         {
-            let (process, policy, flag, died) = (
+            let (process, policy, flag, failure) = (
                 process.clone(),
                 policy.clone(),
                 shutdown.clone(),
-                tor_died.clone(),
+                failure.clone(),
             );
             threads.push(std::thread::spawn(move || {
                 while !flag.load(Ordering::SeqCst) {
                     let alive = process.lock().map(|mut p| p.is_running()).unwrap_or(false);
                     if !alive {
                         eprintln!("mini-anon-node: tor exited; stopping the node");
-                        died.store(true, Ordering::SeqCst);
+                        if let Ok(mut f) = failure.lock() {
+                            f.get_or_insert("tor exited while the node was running".to_string());
+                        }
                         policy.stop();
                         return;
                     }
@@ -185,7 +241,8 @@ fn run(args: Args) -> Result<(), String> {
         tor = Some(process);
     }
 
-    let mut adapter = Adapter::new(node, args.ui_port).map_err(|e| e.to_string())?;
+    let ui_port = ui.local_addr().map_err(|e| e.to_string())?.port();
+    let mut adapter = Adapter::new(node, ui_port).map_err(|e| e.to_string())?;
     let launch = adapter.launch_url(now_ms()).map_err(|e| e.to_string())?;
     println!("launch: {launch}");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
@@ -200,8 +257,8 @@ fn run(args: Args) -> Result<(), String> {
             p.stop(); // kills the supervised tor process
         }
     }
-    if tor_died.load(Ordering::SeqCst) {
-        return Err("tor exited while the node was running".into());
+    if let Some(reason) = failure.lock().ok().and_then(|f| f.clone()) {
+        return Err(reason);
     }
     result.map_err(|e| e.to_string())
 }

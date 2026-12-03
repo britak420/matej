@@ -44,6 +44,8 @@ pub const MAX_LOCATOR_SIGNATURES: usize = 64;
 pub const MAX_CONFLICT_EVIDENCE: usize = 256;
 /// Most pin entries retained.
 pub const MAX_PINS: usize = 65_536;
+/// Largest encoded locator bundle (locator plus both key histories, framing).
+pub const MAX_BUNDLE_BYTES: usize = MAX_LOCATOR_BYTES + 2 * MAX_KEL_PROOF_BYTES + 16;
 /// Largest valid pin file (generous per-entry bound over the entry caps).
 pub const MAX_PIN_FILE_BYTES: u64 = (MAX_PINS as u64 + MAX_CONFLICT_EVIDENCE as u64) * 512 + 64;
 const MAX_DID_BYTES: usize = 256;
@@ -367,7 +369,7 @@ impl LocatorBundle {
 
     /// Decode with every part bounded before allocation.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > MAX_LOCATOR_BYTES + 2 * MAX_KEL_PROOF_BYTES + 16 {
+        if bytes.len() > MAX_BUNDLE_BYTES {
             return Err(AnonError::LimitExceeded);
         }
         let mut r = Reader::new(bytes);
