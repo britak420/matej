@@ -79,7 +79,6 @@ impl core::fmt::Debug for PersonaSecrets {
 const SECRETS_MAGIC: &[u8] = b"mini-anon/persona-secrets/v1\0";
 const MAX_SECRETS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_KEL_BYTES: usize = 512 * 1024;
-const MAX_KEYS: usize = 16;
 
 impl PersonaSecrets {
     fn write_keys(w: &mut Writer, keys: &[SigningKey]) -> Result<()> {
@@ -92,7 +91,7 @@ impl PersonaSecrets {
 
     fn read_keys(r: &mut Reader<'_>) -> Result<Vec<SigningKey>> {
         let n = r.u8()? as usize;
-        if n > MAX_KEYS {
+        if n > did_mini::MAX_KEYS {
             return Err(AnonError::LimitExceeded);
         }
         (0..n)
