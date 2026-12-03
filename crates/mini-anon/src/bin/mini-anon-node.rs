@@ -41,7 +41,7 @@ use mini_anon::RetirementBundle;
 use mini_anon::{
     serve_public, AnonNode, HiddenServicePorts, LocatorBundle, MininetLink, NetworkProfile,
     OnionV3Endpoint, PersonaLabel, ReadBudget, TorConfig, TorProcess, TorProvider,
-    MAX_BUNDLE_BYTES,
+    MAX_BUNDLE_BYTES, MAX_RETIREMENT_BUNDLE_BYTES,
 };
 
 /// How long a published export and a written locator stay valid.
@@ -94,14 +94,18 @@ fn absolute(path: &str) -> Result<PathBuf, String> {
 /// Read a contact bundle, never more than the decoder's own limit plus one
 /// byte, so a huge file or an endless FIFO cannot exhaust memory.
 fn read_bundle(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    read_public_file(path, MAX_BUNDLE_BYTES)
+}
+
+fn read_public_file(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
-        .take(MAX_BUNDLE_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() > MAX_BUNDLE_BYTES {
+    if bytes.len() > limit {
         return Err(format!("{}: contact file is too large", path.display()));
     }
     Ok(bytes)
@@ -255,7 +259,7 @@ fn run(args: Args) -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     for path in &args.retirements {
-        let bytes = read_bundle(path)?;
+        let bytes = read_public_file(path, MAX_RETIREMENT_BUNDLE_BYTES)?;
         let bundle = RetirementBundle::from_bytes(&bytes).map_err(|e| e.to_string())?;
         node.add_retirement(bundle.manifest, &bundle.publisher_kel)
             .map_err(|e| format!("{}: {e}", path.display()))?;
