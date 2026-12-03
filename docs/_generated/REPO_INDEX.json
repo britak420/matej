@@ -894,7 +894,7 @@
       "title": "Android beta slice 8 (issue #204, hub #196): the first point where \"does"
     },
     {
-      "bytes": 7136,
+      "bytes": 7362,
       "group": "ci",
       "headings": [
         {
@@ -994,9 +994,9 @@
         "sha256",
         "they"
       ],
-      "lines": 160,
+      "lines": 163,
       "path": ".github/workflows/android-dependency-verification.yml",
-      "sha256": "25889dd72deee1710525fdfded7f59a3b266a071f33df16d765a9f0407834dfc",
+      "sha256": "18a31a181d4024ddc099f75798bbd4d5d76dd03146d318fe13d82779a08f4998",
       "symbols": [],
       "title": "Issue #203 (hub #196): generate Gradle dependency-verification metadata for"
     },
