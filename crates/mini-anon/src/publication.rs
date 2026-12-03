@@ -34,6 +34,9 @@ const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Debug)]
 pub struct PublicationStore {
     dir: PathBuf,
+    /// One local owner at a time: serialized approval transactions prevent an
+    /// independent process from overwriting a withdrawal tombstone.
+    _lock: std::fs::File,
 }
 
 #[cfg(unix)]
@@ -54,8 +57,11 @@ impl PublicationStore {
         mini_durable::create_dir_all(&dir.join("objects"))?;
         private_dir(dir)?;
         private_dir(&dir.join("objects"))?;
+        let lock = mini_durable::try_lock_exclusive(&dir.join("publication.lock"))
+            .map_err(|_| AnonError::Io("another writer holds this publication store".into()))?;
         Ok(Self {
             dir: dir.to_path_buf(),
+            _lock: lock,
         })
     }
 
@@ -294,6 +300,21 @@ mod tests {
     }
 
     #[test]
+    fn a_second_writer_cannot_overwrite_a_live_publication_store() {
+        let d = dir("exclusive");
+        let store = PublicationStore::open(&d).unwrap();
+        let other = PublicationStore::open(&d).unwrap_err();
+        assert!(other.to_string().contains("another writer"), "{other}");
+        let post = post("approved", false);
+        store.approve(&post).unwrap();
+        drop(store);
+        let reopened = PublicationStore::open(&d).unwrap();
+        assert_eq!(reopened.approved_ids().unwrap(), vec![post.id().clone()]);
+        drop(reopened);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn a_torn_last_log_record_is_refused_before_any_new_transaction() {
         let d = dir("torn");
         let store = PublicationStore::open(&d).unwrap();
@@ -334,10 +355,7 @@ mod tests {
         std::fs::write(d.join("approvals.log"), b"?nonsense\n").unwrap();
         assert!(store.approved_ids().is_err());
         // ...and stops further changes rather than being appended to.
-        assert!(PublicationStore::open(&d)
-            .unwrap()
-            .withdraw(a.id())
-            .is_err());
+        assert!(store.withdraw(a.id()).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 }
