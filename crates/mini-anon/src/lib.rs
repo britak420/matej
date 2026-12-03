@@ -18,6 +18,10 @@
 //!   revocation, global stop and bounded dependencies.
 //! * [`proto`] — the receipt-free public-read protocol: no reader identity.
 //! * [`persona`] — independent personas with a `SIGN|POST`-only publisher.
+//! * [`adapter`] — a loopback-only HTTP surface for the user's own browser: Host
+//!   and Origin checks, a single-use launch token, `HttpOnly; SameSite=Strict`
+//!   session, per-session CSRF token, a closed three-command set, strict HTTP
+//!   parsing, a deny-everything CSP and a page that only uses `textContent`.
 //! * [`tor`] — a SOCKS5 domain-CONNECT client to a
 //!   loopback proxy, a fixed-shape torrc generator, a shell-free supervised
 //!   `tor` process with a pinned binary digest, and the only
@@ -31,8 +35,10 @@
 //!   refuses to take a revealing route and refuses to put reader identity on
 //!   the wire. Anonymity depends on Tor, the OS, behaviour, and the owner not
 //!   linking personas by style, timing or content.
-//! * The loopback browser adapter, per-OS vaults and URI handlers are separate
-//!   work and are not in this crate yet. **No live Tor test has been run**:
+//! * Per-OS vaults, `mininet://` URI handler registration and a wired node
+//!   binary that runs the service and adapter are separate work and are not in
+//!   this crate yet. The adapter has had no real-browser or fuzz testing here and
+//!   does not defend against other processes running as the same OS user. **No live Tor test has been run**:
 //!   the SOCKS and service paths are exercised only against an in-process fake
 //!   proxy, so circuit building, onion reachability and real Tor error
 //!   behaviour are unverified.
@@ -48,6 +54,7 @@ mod base32;
 mod codec;
 mod error;
 
+pub mod adapter;
 pub mod export;
 pub mod locator;
 pub mod name;
@@ -61,6 +68,7 @@ pub mod tor;
 mod inventory;
 mod socks5;
 
+pub use adapter::{serve_loopback, Adapter, Command, LocalCore};
 pub use error::{AnonError, Result};
 pub use export::{
     serve_objects, verify_public_batch, ExportPolicyHandle, ObjectRead, PublicExportBuilder,

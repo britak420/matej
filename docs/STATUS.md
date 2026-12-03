@@ -3343,3 +3343,14 @@ the broker and the grant/locator match before dialing), public-read framing over
 against an in-process fake SOCKS proxy. **No live Tor test was run**; OS egress
 rules, per-OS vaults/URI handlers and the browser adapter are not built; no
 anonymity is claimed and nothing is audited.
+
+### `mini-anon` local browser adapter (D-0569)
+
+Loopback-only HTTP adapter over three typed commands (`status`, `read <link>`,
+`stop`): Host/Origin/Sec-Fetch-Site checks, a single-use launch token exchanged
+for an `HttpOnly; SameSite=Strict` session, per-session CSRF header, strict
+request parsing with hard limits, a deny-everything CSP and a bundled page that
+only uses `textContent`. 74 `mini-anon` tests (11 for the adapter, one over a
+real loopback socket). **Not done:** real-browser and fuzz testing, a wired node
+binary, per-OS URI handlers and vaults. Does not defend against other processes
+running as the same OS user. No anonymity is claimed; unaudited.

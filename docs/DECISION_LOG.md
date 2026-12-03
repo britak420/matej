@@ -26965,3 +26965,20 @@ retirement; fuzz targets; a multiprocess partition test.
 **Required follow-up:** live Tor integration test on a real network and per OS; OS-level egress policy; the loopback adapter; independent review of the route-capability and egress design; before any user-facing anonymity wording, measured evidence.
 
 **Supersedes / superseded by:** extends D-0567; changes only the `AnonymousConnector` signature introduced there.
+
+
+### D-0569 — Local browser adapter for `mini-anon`: loopback-only, closed command set, single-use launch token, CSRF + Host/Origin checks, deny-all CSP (builds on D-0567/D-0568)  ·  *Accepted for implementation (Founder direction 2026-12-03); not audited, no browser-driven testing*
+
+**Decision:** The user's browser is a renderer, never an authority. The adapter (`mini-anon::adapter`) (1) serves only on a loopback listener bound to the adapter's port and refuses any other bind; (2) requires `Host` to be exactly `127.0.0.1:<port>` or `localhost:<port>` (DNS-rebinding defence), requires `Origin` to match on every `POST` (and on any `GET` that carries one), and refuses `Sec-Fetch-Site` other than `same-origin`/`none`; (3) authenticates a browser with a **single-use launch token** (burned on the first attempt, right or wrong; two-minute lifetime) exchanged for an `HttpOnly; SameSite=Strict` session cookie, plus a per-session **CSRF token** required as a header on every `POST`, which must be `application/x-www-form-urlencoded`; (4) exposes a **closed command set** — `status`, `read <mininet:// link>`, `stop` — and no fetch-URL, file, shell, profile-change or route-naming command; (5) parses HTTP strictly (only `GET`/`POST`, origin-form targets from a fixed route table, no `Transfer-Encoding`/`Expect`, no duplicate headers, bounded head and body, `Connection: close`); (6) sends a CSP of `default-src 'none'` with `script-src`/`style-src`/`connect-src` `'self'` only, `frame-ancestors 'none'`, `form-action 'none'`, plus `nosniff`, `no-referrer`, `no-store`; and its bundled page writes all peer-supplied text through `textContent` only, while the server JSON-escapes `<`, `>`, `&`, control characters and line separators. Absent and unapproved reads return the same answer.
+
+**Reason:** A loopback web UI is only safe if a hostile web page, hostile peer content, or a rebinding attack cannot steer it; making the command set closed and the browser credentials single-purpose bounds what a compromise of the page can do to three typed calls, none of which can change the network profile or name a route.
+
+**Constitutional impact:** No Tier-F invariant touched; no value/governance edge; no new cryptography (random tokens from `mini-crypto`). Typed-domain rule respected: each browser action is a named `Command`, not a generic request.
+
+**Implementation status:** library module with 11 unit tests including a real loopback socket round trip. **Not done:** real-browser testing, fuzzing, a wired node binary that runs the adapter beside the public-read service, `mininet://` URI-handler registration per OS, per-OS vault integration. Not defended: another process running as the same OS user (it can read the process, the cookie jar or the launch URL), a compromised browser or extension, a local user who can bind the port first, and cleartext on loopback.
+
+**Failure point:** if the page's `fetch` credentials or CSRF token are exposed to an extension or a compromised browser the three commands are reachable; `stop` is the worst of them and is deliberately the only state-changing command. The adapter is not an anonymity feature and reveals nothing about the network route; browser fingerprinting and leaks outside this origin are out of scope.
+
+**Required follow-up:** browser-driven and fuzz tests; per-OS launch and URI activation; a node binary that wires adapter, provider and service; independent review before any user-facing claim.
+
+**Supersedes / superseded by:** extends D-0567/D-0568; supersedes nothing.
