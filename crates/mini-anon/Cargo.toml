@@ -1,0 +1,20 @@
+[package]
+name = "mini-anon"
+version = "0.0.1"
+description = "Anonymous public-node contracts for Mininet: network profile and route capability, onion v3 and .mininet.alt name codecs, signed service locators with rollback pins, an approved-only public export view, and a receipt-free public-read protocol. Library only: no live Tor, not an anonymity claim, not audited."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+did-mini = { path = "../did-mini" }
+mini-bearer = { path = "../mini-bearer" }
+mini-crypto = { path = "../mini-crypto" }
+mini-objects = { path = "../mini-objects" }
+mini-store = { path = "../mini-store" }
+# SHA3-256 for the Tor v3 onion-address checksum (rend-spec-v3). Already in the
+# dependency graph through bulletproofs; used here only for that checksum.
+sha3 = { version = "0.10", default-features = false }
