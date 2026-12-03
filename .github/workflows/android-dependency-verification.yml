@@ -42,11 +42,26 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install the Android SDK platform AGP needs to configure
+      # The metadata must cover what the REAL build resolves, not only what
+      # the project's declared configurations list: AGP resolves some
+      # artifacts (for example aapt2) through detached configurations at build
+      # time. So the generator runs the same build `android-ci` runs, with the
+      # same pinned toolchain, while Gradle writes the metadata.
+      - name: Install pinned Android SDK components
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null
-          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Install Rust Android targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
+      - name: Install cargo-ndk 4.1.2
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build Rust mini-ffi native libraries (debug)
+        run: app/android/scripts/build-rust.sh debug
 
       - name: Set up Gradle 9.5.0
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
@@ -59,7 +74,7 @@ jobs:
           gradle -p app/android --no-configuration-cache \
             -I "$GITHUB_WORKSPACE/app/android/scripts/resolve-all-dependencies.init.gradle" \
             --write-verification-metadata sha256 \
-            resolveAllDependencies
+            :app:assembleDebug resolveAllDependencies
 
       - name: Show what was recorded
         run: |
