@@ -96,6 +96,7 @@ pub use onion::OnionV3Endpoint;
 pub use persona::{
     was_delegated_then_revoked, Persona, PersonaSecrets, RetirementBundle, RetirementManifest,
     SignerSecrets, MAX_MANIFEST_BYTES, MAX_MANIFEST_OBJECTS, MAX_RETIRED_PUBLISHERS,
+    MAX_RETIREMENT_BUNDLE_BYTES,
 };
 pub use profile::{
     AnonymousConnector, AnonymousReadSession, HostingGate, IsolationContext, LocalGrantId,
