@@ -356,6 +356,12 @@ pub const COVERAGE: &[(&str, Coverage)] = &[
         },
     ),
     (
+        "mini-anon",
+        Coverage::Gap {
+            reason: "anonymous public-node foundation is owner-enabled and default-offline; meaningful checks need a live Tor client and real onion service, which a self-test must not start",
+        },
+    ),
+    (
         "mini-transport-security",
         Coverage::Gap {
             reason: "channel-bound peer authentication needs a second peer and a real channel to be worth checking",
