@@ -3,7 +3,7 @@
     "crates": 99,
     "files": 1413,
     "headings": 4575,
-    "rust_symbols": 17382
+    "rust_symbols": 17385
   },
   "crates": {
     "askama_derive": {
@@ -12279,153 +12279,168 @@
       "title": "use mini_bearer::Bearer;"
     },
     {
-      "bytes": 11019,
+      "bytes": 16137,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
         "proxy",
         "stream",
-        "anonerror",
-        "timeout",
-        "return",
         "err",
-        "len",
-        "password",
+        "cancelled",
+        "left",
+        "anonerror",
         "const",
-        "head",
+        "return",
+        "instant",
+        "endpoint",
+        "timeout",
+        "password",
+        "isolation",
+        "std",
+        "tcpstream",
+        "duration",
+        "now",
+        "deadline",
         "socks_version",
-        "host",
-        "read_exact",
-        "protocol",
-        "auth",
-        "vec",
-        "auth_user_pass",
-        "atyp_domain",
-        "auth_user",
         "read",
         "write",
         "token",
-        "std",
-        "tcpstream"
+        "host",
+        "isolationcontext"
       ],
-      "lines": 308,
+      "lines": 435,
       "path": "crates/mini-anon/src/socks5.rs",
-      "sha256": "5ac547e817095baff6d1fac96a5081b14a82eb1694de01b10094acf72c581120",
+      "sha256": "99d397aea30a47ba05ba5266b814d1aa46179c10979c5fb42bc17c8593a6ed3a",
       "symbols": [
         {
           "kind": "const",
-          "line": 25,
+          "line": 26,
           "name": "SOCKS_VERSION"
         },
         {
           "kind": "const",
-          "line": 26,
+          "line": 27,
           "name": "AUTH_USER_PASS"
         },
         {
           "kind": "const",
-          "line": 27,
+          "line": 28,
           "name": "CMD_CONNECT"
         },
         {
           "kind": "const",
-          "line": 28,
+          "line": 29,
           "name": "ATYP_IPV4"
         },
         {
           "kind": "const",
-          "line": 29,
+          "line": 30,
           "name": "ATYP_DOMAIN"
         },
         {
           "kind": "const",
-          "line": 30,
+          "line": 31,
           "name": "ATYP_IPV6"
         },
         {
           "kind": "const",
-          "line": 31,
+          "line": 32,
           "name": "AUTH_USER"
         },
         {
+          "kind": "const",
+          "line": 55,
+          "name": "DIAL_SLICE"
+        },
+        {
           "kind": "struct",
-          "line": 140,
+          "line": 190,
           "name": "Script"
         },
         {
           "kind": "impl",
-          "line": 144,
+          "line": 194,
           "name": "Read"
         },
         {
           "kind": "fn",
-          "line": 145,
+          "line": 195,
           "name": "read"
         },
         {
           "kind": "impl",
-          "line": 149,
+          "line": 199,
           "name": "Write"
         },
         {
           "kind": "fn",
-          "line": 150,
+          "line": 200,
           "name": "write"
         },
         {
           "kind": "fn",
-          "line": 154,
+          "line": 204,
           "name": "flush"
         },
         {
           "kind": "fn",
-          "line": 161,
+          "line": 211,
           "name": "token"
         },
         {
           "kind": "fn",
-          "line": 165,
+          "line": 215,
           "name": "script"
         },
         {
           "kind": "fn",
-          "line": 172,
+          "line": 222,
           "name": "good_reply"
         },
         {
           "kind": "fn",
-          "line": 210,
+          "line": 260,
           "name": "the_onion_name_is_sent_as_a_domain_never_resolved_locally"
         },
         {
           "kind": "fn",
-          "line": 224,
+          "line": 274,
           "name": "only_the_username_password_method_is_offered_and_accepted"
         },
         {
           "kind": "fn",
-          "line": 241,
+          "line": 291,
           "name": "proxy_failure_codes_surface_and_are_never_retried_elsewhere"
         },
         {
           "kind": "fn",
-          "line": 252,
+          "line": 302,
           "name": "malformed_replies_are_protocol_violations"
         },
         {
           "kind": "fn",
-          "line": 270,
+          "line": 320,
           "name": "domain_and_ipv6_bound_addresses_are_consumed_exactly"
         },
         {
           "kind": "fn",
-          "line": 281,
+          "line": 331,
           "name": "oversized_or_empty_inputs_are_refused_before_any_write"
         },
         {
           "kind": "fn",
-          "line": 290,
+          "line": 340,
           "name": "a_non_loopback_proxy_is_refused_without_connecting"
+        },
+        {
+          "kind": "fn",
+          "line": 359,
+          "name": "dialing_and_the_handshake_share_one_absolute_deadline"
+        },
+        {
+          "kind": "fn",
+          "line": 396,
+          "name": "a_stop_ends_a_dial_that_has_not_completed_and_one_before_it_starts"
         }
       ],
       "title": "use std::io::{Read, Write};"
@@ -123438,7 +123453,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1694195,
+      "bytes": 1694492,
       "group": "docs",
       "headings": [
         {
@@ -123870,7 +123885,7 @@
       ],
       "lines": 27002,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "88f4aa318fd354662e01486208d9e9952eaebbe34421631b2f6cfeb1796519d7",
+      "sha256": "f6161678b3166dd8bc633492b33670ed49e60d2dfdbf92f7637ecf0d16120d4d",
       "symbols": [],
       "title": "Decision Log"
     },
@@ -125500,7 +125515,7 @@
       ],
       "lines": 3375,
       "path": "docs/STATUS.md",
-      "sha256": "0966644f2476f10bd8855890444fd62105070d5d66a00e291ca3cfa8d2e356c5",
+      "sha256": "5809efadea89d1721dab9415ef209d39bbae9724f785e04efd0300d59413e18d",
       "symbols": [],
       "title": "Implementation status"
     },

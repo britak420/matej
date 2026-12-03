@@ -3363,7 +3363,7 @@ forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
 public service and the browser adapter, starts offline, prints a single-use
 launch URL and shuts down (killing Tor) when the owner presses Stop. While
 offline it starts nothing; enabling starts Tor, waits for its port, and stops the
-node with an error if Tor dies. 139 library tests plus 10 binary tests that drive
+node with an error if Tor dies. 141 library tests plus 10 binary tests that drive
 the real binary against **stand-in `tor` scripts**. **No live Tor test**; the node holds only publisher-level signing keys (`--signer`), the persona root
 is used only by the offline `mini-anon-owner` tool, approved posts are durable
 with a withdrawal tombstone, and locator sequences come from a durable counter

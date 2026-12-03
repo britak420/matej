@@ -16,7 +16,8 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::onion::OnionV3Endpoint;
 use crate::profile::IsolationContext;
@@ -36,21 +37,69 @@ pub(crate) fn connect_via_socks(
     endpoint: &OnionV3Endpoint,
     isolation: &IsolationContext,
     timeout: Duration,
-    cancelled: impl Fn() -> bool + Send + 'static,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
+) -> Result<TcpStream> {
+    if timeout.is_zero() {
+        return Err(AnonError::Expired);
+    }
+    connect_until(
+        proxy,
+        endpoint,
+        isolation,
+        Instant::now() + timeout,
+        cancelled,
+    )
+}
+
+/// Longest single connect attempt, so a pending dial notices cancellation.
+const DIAL_SLICE: Duration = Duration::from_millis(100);
+
+/// As [`connect_via_socks`], against one **absolute** deadline that covers the
+/// TCP dial *and* the negotiation: time spent dialing is not given back to the
+/// handshake, and a cancellation (stop, profile change) ends a dial that is
+/// still pending.
+pub(crate) fn connect_until(
+    proxy: SocketAddr,
+    endpoint: &OnionV3Endpoint,
+    isolation: &IsolationContext,
+    deadline: Instant,
+    cancelled: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Result<TcpStream> {
     if !proxy.ip().is_loopback() {
         return Err(AnonError::ProfileDenied);
     }
-    if timeout.is_zero() {
+    let cancelled = Arc::new(cancelled);
+    let remaining = |now: Instant| deadline.saturating_duration_since(now);
+    let mut stream = loop {
+        if cancelled() {
+            return Err(AnonError::Stopped);
+        }
+        let left = remaining(Instant::now());
+        if left.is_zero() {
+            return Err(AnonError::Expired);
+        }
+        match TcpStream::connect_timeout(&proxy, left.min(DIAL_SLICE)) {
+            Ok(s) => break s,
+            // A slice that timed out is retried (until the deadline); any
+            // other failure (refused, unreachable) is final.
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(e) => return Err(e.into()),
+        }
+    };
+    if cancelled() {
+        return Err(AnonError::Stopped);
+    }
+    let left = remaining(Instant::now());
+    if left.is_zero() {
         return Err(AnonError::Expired);
     }
-    let mut stream = TcpStream::connect_timeout(&proxy, timeout)?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
-    // The whole negotiation shares one absolute deadline and can be cancelled
-    // (stop, profile change); per-read timeouts alone would let a proxy that
-    // dribbles replies hold it open.
-    let guard = crate::profile::DeadlineGuard::start(stream.try_clone()?, timeout, cancelled);
+    stream.set_read_timeout(Some(left))?;
+    stream.set_write_timeout(Some(left))?;
+    // The whole negotiation shares what is left of the one deadline and can be
+    // cancelled; per-read timeouts alone would let a proxy that dribbles
+    // replies hold it open.
+    let watch = cancelled.clone();
+    let guard = crate::profile::DeadlineGuard::start(stream.try_clone()?, left, move || watch());
     let negotiated = handshake(
         &mut stream,
         &endpoint.hostname(),
@@ -133,6 +182,7 @@ pub(crate) fn handshake<S: Read + Write>(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::Cursor;
+    use std::net::TcpListener;
 
     use super::*;
 
@@ -303,5 +353,82 @@ pub(crate) mod tests {
                 AnonError::ProfileDenied
             );
         }
+    }
+
+    #[test]
+    fn dialing_and_the_handshake_share_one_absolute_deadline() {
+        use std::io::Write as _;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        // A proxy that accepts, then dribbles one byte at a time forever.
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            // First byte of a valid choice, then silence far longer than the
+            // deadline: only the deadline can end the exchange.
+            let _ = s.write_all(&[5]);
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        let endpoint = OnionV3Endpoint::from_public_key([7; 32], 80).unwrap();
+        let isolation = IsolationContext::fresh().unwrap();
+        // The dial has, in effect, already used 300 ms of a 500 ms budget:
+        // only the remaining 200 ms may go to the handshake, not a new 500.
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(200);
+        let err = connect_until(addr, &endpoint, &isolation, deadline, || false).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_millis(450),
+            "{:?} after {:?}",
+            err,
+            started.elapsed()
+        );
+        assert!(
+            matches!(err, AnonError::Io(_) | AnonError::Expired),
+            "{err:?}"
+        );
+        drop(server);
+
+        // A deadline already in the past never dials at all.
+        let none = connect_until(addr, &endpoint, &isolation, Instant::now(), || false);
+        assert_eq!(none.unwrap_err(), AnonError::Expired);
+    }
+
+    #[test]
+    fn a_stop_ends_a_dial_that_has_not_completed_and_one_before_it_starts() {
+        let endpoint = OnionV3Endpoint::from_public_key([7; 32], 80).unwrap();
+        let isolation = IsolationContext::fresh().unwrap();
+        // Cancelled from the start: nothing is dialed, whatever is listening.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let t = Instant::now();
+        let err = connect_via_socks(addr, &endpoint, &isolation, Duration::from_secs(30), || {
+            true
+        })
+        .unwrap_err();
+        assert_eq!(err, AnonError::Stopped);
+        assert!(t.elapsed() < Duration::from_millis(200));
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "no connection was attempted");
+
+        // Cancelled while the proxy stalls the handshake: released promptly,
+        // not at the 30 s budget.
+        let stall = TcpListener::bind("127.0.0.1:0").unwrap();
+        let saddr = stall.local_addr().unwrap();
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let f2 = flag.clone();
+        let h = std::thread::spawn(move || {
+            connect_via_socks(
+                saddr,
+                &endpoint,
+                &isolation,
+                Duration::from_secs(30),
+                move || f2.load(std::sync::atomic::Ordering::SeqCst),
+            )
+        });
+        let (_held, _) = stall.accept().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        let t = Instant::now();
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(h.join().unwrap().is_err());
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
     }
 }
