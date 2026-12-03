@@ -44,11 +44,112 @@ mod tests {
         out
     }
 
-    /// Shipped code only: everything before the file's test module. Tests may
-    /// dial loopback fixtures; they are not part of the product.
-    fn production(text: &str) -> &str {
+    /// Index just past the item that starts at `from` (a `{ ... }` block or a
+    /// `;`-terminated item), skipping braces inside comments, strings and
+    /// character literals.
+    fn item_end(b: &[u8], from: usize) -> usize {
+        let mut i = from;
+        let mut depth = 0usize;
+        while i < b.len() {
+            match b[i] {
+                b'/' if b.get(i + 1) == Some(&b'/') => {
+                    while i < b.len() && b[i] != b'\n' {
+                        i += 1;
+                    }
+                }
+                b'/' if b.get(i + 1) == Some(&b'*') => {
+                    i += 2;
+                    while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                        i += 1;
+                    }
+                    i += 2;
+                }
+                b'r' if matches!(b.get(i + 1), Some(b'"') | Some(b'#'))
+                    && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) =>
+                {
+                    let mut j = i + 1;
+                    let mut hashes = 0;
+                    while b.get(j) == Some(&b'#') {
+                        hashes += 1;
+                        j += 1;
+                    }
+                    if b.get(j) == Some(&b'"') {
+                        j += 1;
+                        loop {
+                            if j >= b.len() {
+                                return b.len();
+                            }
+                            if b[j] == b'"'
+                                && b[j + 1..].iter().take(hashes).all(|c| *c == b'#')
+                                && b.len() >= j + 1 + hashes
+                            {
+                                j += 1 + hashes;
+                                break;
+                            }
+                            j += 1;
+                        }
+                        i = j;
+                    } else {
+                        i += 1;
+                    }
+                }
+                b'"' => {
+                    i += 1;
+                    while i < b.len() && b[i] != b'"' {
+                        if b[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                b'\'' => {
+                    // A character literal, not a lifetime: 'x' or '\x'.
+                    if b.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        while i < b.len() && b[i] != b'\'' {
+                            i += 1;
+                        }
+                        i += 1;
+                    } else if b.get(i + 2) == Some(&b'\'') {
+                        i += 3;
+                    } else {
+                        i += 1;
+                    }
+                }
+                b'{' => {
+                    depth += 1;
+                    i += 1;
+                }
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    i += 1;
+                    if depth == 0 {
+                        return i;
+                    }
+                }
+                b';' if depth == 0 => return i + 1,
+                _ => i += 1,
+            }
+        }
+        b.len()
+    }
+
+    /// Shipped code only: the file with every `#[cfg(test)]` item removed
+    /// (brace-matched), so production code that follows a test module is
+    /// still scanned. Tests may dial loopback fixtures; they are not product.
+    fn production(text: &str) -> String {
         let marker = needle(&["#[cfg(", "test)]"]);
-        text.find(&marker).map_or(text, |i| &text[..i])
+        let b = text.as_bytes();
+        let mut out = String::new();
+        let mut at = 0;
+        while let Some(rel) = text[at..].find(&marker) {
+            let start = at + rel;
+            out.push_str(&text[at..start]);
+            at = item_end(b, start + marker.len());
+        }
+        out.push_str(&text[at..]);
+        out
     }
 
     fn offenders(needle: &str, allowed: &[&str]) -> Vec<String> {
@@ -61,6 +162,26 @@ mod tests {
             })
             .map(|(name, _)| name)
             .collect()
+    }
+
+    #[test]
+    fn production_code_after_a_test_module_is_still_scanned() {
+        let marker = needle(&["#[cfg(", "test)]"]);
+        let danger = needle(&["Tcp", "Stream::conn", "ect"]);
+        let text = format!(
+            "fn a() {{}}\n{marker}\nmod tests {{\n    fn t() {{ let s = \"}}\"; let c = '{{'; {danger}(); }}\n}}\nfn later() {{ {danger}(); }}\n"
+        );
+        let prod = production(&text);
+        assert!(prod.contains("fn a()") && prod.contains("fn later()"));
+        assert!(
+            prod.contains(&danger),
+            "code after the test module must be scanned"
+        );
+        assert!(!prod.contains("fn t()"), "the test module must be removed");
+        // A test-only declaration ending in a semicolon is removed too.
+        let text = format!("{marker}\nuse x::Y;\nfn kept() {{}}\n");
+        assert!(production(&text).contains("fn kept()"));
+        assert!(!production(&text).contains("use x"));
     }
 
     #[test]

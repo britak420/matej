@@ -33,6 +33,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
 
 use crate::name::MininetLink;
 use crate::{AnonError, Result};
@@ -64,13 +65,16 @@ pub enum Command {
 
 /// What the node core answers. Implemented by the application; the adapter
 /// holds no node state of its own.
-pub trait LocalCore {
+pub trait LocalCore: Send + Sync + 'static {
     /// One short status line.
     fn status(&self) -> String;
-    /// Read a link; returns `(title, text)` items as inert data.
-    fn read(&mut self, link: &MininetLink) -> Result<Vec<(String, String)>>;
-    /// Global stop.
-    fn stop(&mut self);
+    /// Read a link; returns `(title, text)` items as inert data. May block on
+    /// network I/O, so it takes `&self`: other requests (above all Stop) must
+    /// be able to run while a read is in progress.
+    fn read(&self, link: &MininetLink) -> Result<Vec<(String, String)>>;
+    /// Global stop. Must act immediately and be safe to call at any time,
+    /// including from another thread while `read` is blocked.
+    fn stop(&self);
 }
 
 /// A parsed request. Fields are already validated by [`parse_request`].
@@ -233,44 +237,87 @@ fn ct_eq(a: &str, b: &str) -> bool {
 struct Session {
     id: String,
     csrf: String,
+    /// Origin-scoped capability, handed to the page in the URL *fragment* (so
+    /// it is never sent to any server, including another service on this
+    /// host) and required as a header on every API call. A cookie alone, which
+    /// the browser also sends to other ports on the same host, is not enough.
+    capability: String,
     expires_at_ms: u64,
 }
 
-/// Adapter state: one outstanding bootstrap token and a few sessions.
-pub struct Adapter<C: LocalCore> {
-    core: C,
-    port: u16,
-    bootstrap: Option<(String, u64)>,
+struct Bootstrap {
+    token: String,
+    expires_at_ms: u64,
+    failures: u32,
+}
+
+#[derive(Default)]
+struct State {
+    bootstrap: Option<Bootstrap>,
     sessions: Vec<Session>,
+}
+
+/// Wrong launch-token guesses tolerated before the token is withdrawn.
+const MAX_BOOTSTRAP_FAILURES: u32 = 8;
+/// Most connections handled at once.
+const MAX_CONNECTIONS: usize = 8;
+/// Absolute time allowed to receive one HTTP request.
+const REQUEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+/// Most result items rendered, and most JSON bytes returned, for one read.
+const MAX_SHOWN_ITEMS: usize = 256;
+const MAX_RESPONSE_JSON_BYTES: usize = 1024 * 1024;
+
+const CAPABILITY_HEADER: &str = "x-capability";
+
+/// Adapter state: one outstanding bootstrap token and a few sessions. All
+/// methods take `&self`; the small piece of mutable state is behind a mutex
+/// that is never held across a call into the core.
+pub struct Adapter<C: LocalCore> {
+    core: Arc<C>,
+    port: u16,
+    state: Mutex<State>,
 }
 
 impl<C: LocalCore> Adapter<C> {
     /// A new adapter for `core` listening on loopback `port`.
     pub fn new(core: C, port: u16) -> Result<Self> {
+        Self::from_arc(Arc::new(core), port)
+    }
+
+    /// As [`Self::new`], for a core the host also keeps a handle to (so it can
+    /// stop it from another thread).
+    pub fn from_arc(core: Arc<C>, port: u16) -> Result<Self> {
         if port == 0 {
             return Err(AnonError::Malformed);
         }
         Ok(Self {
             core,
             port,
-            bootstrap: None,
-            sessions: Vec::new(),
+            state: Mutex::new(State::default()),
         })
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Mint a fresh single-use launch URL, replacing any earlier unused token.
-    pub fn launch_url(&mut self, now_ms: u64) -> Result<String> {
+    pub fn launch_url(&self, now_ms: u64) -> Result<String> {
         let token = random_hex()?;
-        self.bootstrap = Some((token.clone(), now_ms + BOOTSTRAP_TTL_MS));
+        self.lock().bootstrap = Some(Bootstrap {
+            token: token.clone(),
+            expires_at_ms: now_ms + BOOTSTRAP_TTL_MS,
+            failures: 0,
+        });
         Ok(format!(
             "http://127.0.0.1:{}/bootstrap?t={token}",
             self.port
         ))
     }
 
-    /// Access the core (for the host application).
-    pub fn core_mut(&mut self) -> &mut C {
-        &mut self.core
+    /// The core (for the host application).
+    pub fn core(&self) -> &C {
+        &self.core
     }
 
     fn origin_ok(&self, value: &str) -> bool {
@@ -282,19 +329,36 @@ impl<C: LocalCore> Adapter<C> {
         value == format!("127.0.0.1:{}", self.port) || value == format!("localhost:{}", self.port)
     }
 
-    fn session_for(&self, req: &Request, now_ms: u64) -> Option<&Session> {
+    /// The session a request belongs to: a valid cookie, and (when
+    /// `need_capability`) the matching capability header. Returns the values
+    /// the caller needs, copied out so the lock is not held afterwards.
+    fn authenticate(
+        &self,
+        req: &Request,
+        now_ms: u64,
+        need_capability: bool,
+    ) -> Option<(String, String)> {
         let cookies = req.headers.get("cookie")?;
         let id = cookies.split(';').find_map(|c| {
             let (k, v) = c.trim().split_once('=')?;
             (k == COOKIE).then_some(v)
         })?;
-        self.sessions
+        let state = self.lock();
+        let session = state
+            .sessions
             .iter()
-            .find(|s| s.expires_at_ms > now_ms && ct_eq(&s.id, id))
+            .find(|s| s.expires_at_ms > now_ms && ct_eq(&s.id, id))?;
+        if need_capability {
+            match req.headers.get(CAPABILITY_HEADER) {
+                Some(c) if ct_eq(c, &session.capability) => {}
+                _ => return None,
+            }
+        }
+        Some((session.csrf.clone(), session.capability.clone()))
     }
 
-    /// Handle one parsed request. Pure with respect to the network.
-    pub fn handle(&mut self, req: &Request, now_ms: u64) -> Response {
+    /// Handle one parsed request.
+    pub fn handle(&self, req: &Request, now_ms: u64) -> Response {
         // Rebinding and cross-site defences come before routing.
         match req.headers.get("host") {
             Some(h) if self.host_ok(h) => {}
@@ -315,7 +379,7 @@ impl<C: LocalCore> Adapter<C> {
                 return plain(403, "origin refused");
             }
         }
-        self.sessions.retain(|s| s.expires_at_ms > now_ms);
+        self.lock().sessions.retain(|s| s.expires_at_ms > now_ms);
 
         match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/bootstrap") => self.bootstrap_route(req, now_ms),
@@ -331,33 +395,50 @@ impl<C: LocalCore> Adapter<C> {
         }
     }
 
-    fn bootstrap_route(&mut self, req: &Request, now_ms: u64) -> Response {
+    fn bootstrap_route(&self, req: &Request, now_ms: u64) -> Response {
         let given = req
             .query
             .as_deref()
             .and_then(|q| q.strip_prefix("t="))
             .unwrap_or("");
-        // Burn first: a wrong guess does not leave the real token available
-        // for unlimited attempts, and a right one can be used exactly once.
-        let Some((token, expires)) = self.bootstrap.take() else {
-            return plain(403, "invalid or used launch link");
-        };
-        if now_ms > expires || !ct_eq(&token, given) {
-            return plain(403, "invalid or used launch link");
-        }
-        let (Ok(id), Ok(csrf)) = (random_hex(), random_hex()) else {
+        let (Ok(id), Ok(csrf), Ok(capability)) = (random_hex(), random_hex(), random_hex()) else {
             return plain(500, "internal error");
         };
-        if self.sessions.len() >= MAX_SESSIONS {
-            self.sessions.remove(0);
+        let mut state = self.lock();
+        // Only a correct, unexpired token is consumed. A wrong guess does not
+        // burn it (that would let any local socket client deny the owner's
+        // login without knowing the token), but guesses are counted and the
+        // token is withdrawn after a few: re-launch to get a new one.
+        let Some(b) = state.bootstrap.as_mut() else {
+            return plain(403, "invalid or used launch link");
+        };
+        if now_ms > b.expires_at_ms {
+            state.bootstrap = None;
+            return plain(403, "invalid or used launch link");
         }
-        self.sessions.push(Session {
+        if !ct_eq(&b.token, given) {
+            b.failures += 1;
+            if b.failures >= MAX_BOOTSTRAP_FAILURES {
+                state.bootstrap = None;
+            }
+            return plain(403, "invalid or used launch link");
+        }
+        state.bootstrap = None;
+        if state.sessions.len() >= MAX_SESSIONS {
+            state.sessions.remove(0);
+        }
+        state.sessions.push(Session {
             id: id.clone(),
             csrf,
+            capability: capability.clone(),
             expires_at_ms: now_ms + SESSION_TTL_MS,
         });
+        drop(state);
         let mut r = plain(303, "");
-        r.headers.push(("Location".into(), "/".into()));
+        // The capability travels in the fragment: browsers never send it to a
+        // server, so another service on this host cannot observe it.
+        r.headers
+            .push(("Location".into(), format!("/#{capability}")));
         r.headers.push((
             "Set-Cookie".into(),
             format!("{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800"),
@@ -366,23 +447,22 @@ impl<C: LocalCore> Adapter<C> {
     }
 
     fn page(&self, req: &Request, now_ms: u64) -> Response {
-        if self.session_for(req, now_ms).is_none() {
+        if self.authenticate(req, now_ms, false).is_none() {
             return plain(403, "open the launch link printed by the node");
         }
         asset("text/html; charset=utf-8", APP_HTML)
     }
 
     fn session_info(&self, req: &Request, now_ms: u64) -> Response {
-        match self.session_for(req, now_ms) {
-            Some(s) => json(200, &format!("{{\"csrf\":{}}}", json_escape(&s.csrf))),
+        match self.authenticate(req, now_ms, true) {
+            Some((csrf, _)) => json(200, &format!("{{\"csrf\":{}}}", json_escape(&csrf))),
             None => plain(403, "no session"),
         }
     }
 
-    fn command(&mut self, req: &Request, now_ms: u64) -> Response {
-        let csrf = match self.session_for(req, now_ms) {
-            Some(s) => s.csrf.clone(),
-            None => return plain(403, "no session"),
+    fn command(&self, req: &Request, now_ms: u64) -> Response {
+        let Some((csrf, _)) = self.authenticate(req, now_ms, true) else {
+            return plain(403, "no session");
         };
         match req.headers.get(CSRF_HEADER) {
             Some(t) if ct_eq(t, &csrf) => {}
@@ -397,6 +477,8 @@ impl<C: LocalCore> Adapter<C> {
             Ok(c) => c,
             Err(_) => return plain(400, "bad command"),
         };
+        // No adapter lock is held from here on: a blocked read must not stop
+        // a Stop request from being served.
         match command {
             Command::Status => json(
                 200,
@@ -408,8 +490,9 @@ impl<C: LocalCore> Adapter<C> {
             }
             Command::Read(link) => match self.core.read(&link) {
                 Ok(items) => {
-                    let body: Vec<String> = items
+                    let mut body: Vec<String> = items
                         .iter()
+                        .take(MAX_SHOWN_ITEMS)
                         .map(|(t, x)| {
                             format!(
                                 "{{\"title\":{},\"text\":{}}}",
@@ -418,6 +501,9 @@ impl<C: LocalCore> Adapter<C> {
                             )
                         })
                         .collect();
+                    while body.iter().map(String::len).sum::<usize>() > MAX_RESPONSE_JSON_BYTES {
+                        body.pop();
+                    }
                     json(200, &format!("{{\"items\":[{}]}}", body.join(",")))
                 }
                 // One coarse answer: absent and unapproved look the same.
@@ -427,6 +513,40 @@ impl<C: LocalCore> Adapter<C> {
     }
 }
 
+/// Decode one `application/x-www-form-urlencoded` value in a single pass. Only
+/// `%XX` escapes are accepted; `+` is refused (no value in this protocol
+/// contains a space), the result must be printable ASCII, and a decoded `%`
+/// is refused so an escape cannot be smuggled through a second decoding.
+fn form_decode(raw: &str) -> Result<String> {
+    if raw.len() > 1024 {
+        return Err(AnonError::LimitExceeded);
+    }
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let decoded = match b {
+            b'%' => {
+                let hex = bytes.get(i + 1..i + 3).ok_or(AnonError::Malformed)?;
+                let hex = std::str::from_utf8(hex).map_err(|_| AnonError::Malformed)?;
+                i += 3;
+                u8::from_str_radix(hex, 16).map_err(|_| AnonError::Malformed)?
+            }
+            b'+' => return Err(AnonError::Malformed),
+            _ => {
+                i += 1;
+                b
+            }
+        };
+        if !(0x21..=0x7e).contains(&decoded) || decoded == b'%' {
+            return Err(AnonError::Malformed);
+        }
+        out.push(decoded as char);
+    }
+    Ok(out)
+}
+
 fn parse_command(body: &[u8]) -> Result<Command> {
     let text = std::str::from_utf8(body).map_err(|_| AnonError::Malformed)?;
     let mut cmd = None;
@@ -434,21 +554,15 @@ fn parse_command(body: &[u8]) -> Result<Command> {
     for pair in text.split('&') {
         let (k, v) = pair.split_once('=').ok_or(AnonError::Malformed)?;
         match k {
-            "op" if cmd.is_none() => cmd = Some(v),
-            "link" if link.is_none() => link = Some(v),
+            "op" if cmd.is_none() => cmd = Some(form_decode(v)?),
+            "link" if link.is_none() => link = Some(form_decode(v)?),
             _ => return Err(AnonError::Malformed),
         }
     }
-    match (cmd, link) {
+    match (cmd.as_deref(), link) {
         (Some("status"), None) => Ok(Command::Status),
         (Some("stop"), None) => Ok(Command::Stop),
-        (Some("read"), Some(l)) => {
-            // Links are plain ASCII with no percent-escapes by construction.
-            if l.contains('%') || l.contains('+') {
-                return Err(AnonError::BadLink);
-            }
-            Ok(Command::Read(MininetLink::parse(l)?))
-        }
+        (Some("read"), Some(l)) => Ok(Command::Read(MininetLink::parse(&l)?)),
         _ => Err(AnonError::Malformed),
     }
 }
@@ -519,28 +633,81 @@ pub fn write_response(r: &Response) -> Vec<u8> {
     bytes
 }
 
-/// Serve connections on a loopback listener, one request each, until `stop`
-/// returns true. Refuses a listener bound to a non-loopback address.
+/// Serve connections on a loopback listener until `stop` returns true. Each
+/// connection is handled on its own thread (bounded), so a read blocked on
+/// the network never prevents a Stop request from being served. Refuses a
+/// listener bound to a non-loopback address.
 pub fn serve_loopback<C: LocalCore>(
     listener: &TcpListener,
-    adapter: &mut Adapter<C>,
-    now: impl Fn() -> u64,
+    adapter: &Arc<Adapter<C>>,
+    now: fn() -> u64,
+    stop: impl FnMut() -> bool,
+) -> Result<()> {
+    serve_loopback_with(listener, adapter, now, stop, REQUEST_DEADLINE)
+}
+
+fn serve_loopback_with<C: LocalCore>(
+    listener: &TcpListener,
+    adapter: &Arc<Adapter<C>>,
+    now: fn() -> u64,
     mut stop: impl FnMut() -> bool,
+    request_deadline: std::time::Duration,
 ) -> Result<()> {
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() || addr.port() != adapter.port {
         return Err(AnonError::ProfileDenied);
     }
+    // Poll, so a stop (or a supervised-process failure) ends the loop without
+    // needing one more connection to arrive.
+    listener.set_nonblocking(true)?;
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     while !stop() {
-        let (mut stream, _) = listener.accept()?;
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-        stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-        let response = match read_request(&mut stream) {
-            Ok(req) => adapter.handle(&req, now()),
-            Err(_) => plain(400, "bad request"),
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                continue;
+            }
+            Err(e) => return Err(e.into()),
         };
-        let _ = stream.write_all(&write_response(&response));
+        if active.load(std::sync::atomic::Ordering::SeqCst) >= MAX_CONNECTIONS {
+            continue; // dropped: too many in flight
+        }
+        active.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (adapter, active) = (adapter.clone(), active.clone());
+        std::thread::spawn(move || {
+            let _ = handle_connection(&adapter, stream, now, request_deadline);
+            active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        });
     }
+    // Give in-flight responses (notably the Stop acknowledgement) a moment.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while active.load(std::sync::atomic::Ordering::SeqCst) > 0 && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+fn handle_connection<C: LocalCore>(
+    adapter: &Adapter<C>,
+    mut stream: std::net::TcpStream,
+    now: fn() -> u64,
+    request_deadline: std::time::Duration,
+) -> Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(request_deadline))?;
+    stream.set_write_timeout(Some(request_deadline))?;
+    // The whole request must arrive by an absolute deadline: per-read timeouts
+    // alone let a client that dribbles bytes hold a worker indefinitely.
+    let guard =
+        crate::profile::DeadlineGuard::start(stream.try_clone()?, request_deadline, || false);
+    let parsed = read_request(&mut stream);
+    drop(guard);
+    let response = match parsed {
+        Ok(req) => adapter.handle(&req, now()),
+        Err(_) => plain(400, "bad request"),
+    };
+    stream.write_all(&write_response(&response))?;
     Ok(())
 }
 
@@ -576,60 +743,80 @@ const APP_CSS: &str =
 input{width:70%}article{border:1px solid #888;padding:.5rem;margin:.5rem 0;white-space:pre-wrap}";
 
 /// Page script. Every piece of peer-supplied text reaches the DOM through
-/// `textContent` only; there is no `innerHTML`, `eval`, or dynamic URL.
-const APP_JS: &str = "(function(){'use strict';var csrf='';\
-function post(body){return fetch('/api/command',{method:'POST',credentials:'same-origin',\
-headers:{'Content-Type':'application/x-www-form-urlencoded','X-CSRF-Token':csrf},body:body})\
-.then(function(r){return r.json();});}\
+/// `textContent` only; there is no `innerHTML`, `eval`, or dynamic URL. The
+/// per-session capability arrives in the URL fragment, is moved into memory
+/// and removed from the address bar, and is sent as a header on every call.
+const APP_JS: &str = "(function(){'use strict';\
+var cap=location.hash.slice(1);history.replaceState(null,'',location.pathname);var csrf='';\
+function call(path,method,body){var h={'X-Capability':cap};\
+if(method==='POST'){h['Content-Type']='application/x-www-form-urlencoded';h['X-CSRF-Token']=csrf;}\
+return fetch(path,{method:method,credentials:'same-origin',headers:h,body:body})\
+.then(function(r){return r.json().catch(function(){return {error:'unexpected response'};});},\
+function(){return {error:'request failed'};});}\
 function show(items){var o=document.getElementById('out');o.textContent='';\
 items.forEach(function(i){var a=document.createElement('article');\
 var h=document.createElement('strong');h.textContent=i.title;a.appendChild(h);\
 var t=document.createElement('div');t.textContent=i.text;a.appendChild(t);o.appendChild(a);});}\
-fetch('/api/session',{credentials:'same-origin'}).then(function(r){return r.json();})\
-.then(function(s){csrf=s.csrf;return post('op=status');})\
-.then(function(s){document.getElementById('status').textContent=s.status;});\
+call('/api/session','GET').then(function(s){if(!s.csrf){return {status:'not signed in'};}\
+csrf=s.csrf;return call('/api/command','POST','op=status');})\
+.then(function(s){document.getElementById('status').textContent=s.status||s.error||'';});\
 document.getElementById('read').addEventListener('submit',function(e){e.preventDefault();\
-post('op=read&link='+encodeURIComponent(document.getElementById('link').value))\
+call('/api/command','POST','op=read&link='+encodeURIComponent(document.getElementById('link').value))\
 .then(function(r){show(r.items||[{title:'',text:'Not available.'}]);});});\
-document.getElementById('stop').addEventListener('click',function(){post('op=stop').then(function(){\
-document.getElementById('status').textContent='stopped';});});})();";
+document.getElementById('stop').addEventListener('click',function(){call('/api/command','POST','op=stop')\
+.then(function(){document.getElementById('status').textContent='stopped';});});})();";
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
 
+    /// A fake core. `read` can be made to block until the core is stopped, to
+    /// prove Stop is served while a read is in flight.
     struct Core {
-        stopped: bool,
-        reads: Vec<String>,
+        stopped: AtomicBool,
+        reads: Mutex<Vec<String>>,
+        block_reads: bool,
     }
     impl LocalCore for Core {
         fn status(&self) -> String {
             "ok <b>x</b>".into()
         }
-        fn read(&mut self, link: &MininetLink) -> Result<Vec<(String, String)>> {
-            self.reads.push(link.to_link());
+        fn read(&self, link: &MininetLink) -> Result<Vec<(String, String)>> {
+            self.reads.lock().unwrap().push(link.to_link());
+            if self.block_reads {
+                for _ in 0..200 {
+                    if self.stopped.load(Ordering::SeqCst) {
+                        return Err(AnonError::Stopped);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
             Ok(vec![(
                 "<script>alert(1)</script>".into(),
                 "\"quoted\" </script> & \u{2028}".into(),
             )])
         }
-        fn stop(&mut self) {
-            self.stopped = true;
+        fn stop(&self) {
+            self.stopped.store(true, Ordering::SeqCst);
         }
     }
 
     const PORT: u16 = 7001;
     const T0: u64 = 1_000;
 
+    fn core(block_reads: bool) -> Core {
+        Core {
+            stopped: AtomicBool::new(false),
+            reads: Mutex::new(vec![]),
+            block_reads,
+        }
+    }
+
     fn adapter() -> Adapter<Core> {
-        Adapter::new(
-            Core {
-                stopped: false,
-                reads: vec![],
-            },
-            PORT,
-        )
-        .unwrap()
+        Adapter::new(core(false), PORT).unwrap()
     }
 
     fn get(path: &str, extra: &[(&str, &str)]) -> Request {
@@ -654,12 +841,40 @@ mod tests {
         parse_request(h.as_bytes()).unwrap()
     }
 
-    /// Complete the bootstrap and return (cookie header value, csrf token).
-    fn login(a: &mut Adapter<Core>) -> (String, String) {
+    /// What a browser's `encodeURIComponent` produces for the characters a
+    /// link contains.
+    fn encode_component(s: &str) -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    }
+
+    struct Login {
+        cookie: String,
+        capability: String,
+        csrf: String,
+    }
+
+    /// Complete the bootstrap the way the page does: the capability comes from
+    /// the redirect's *fragment*, the csrf token from `/api/session`.
+    fn login(a: &Adapter<Core>) -> Login {
         let url = a.launch_url(T0).unwrap();
         let token = url.split("t=").nth(1).unwrap().to_string();
         let r = a.handle(&get(&format!("/bootstrap?t={token}"), &[]), T0 + 1);
         assert_eq!(r.status, 303);
+        let location = r
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Location")
+            .unwrap()
+            .1
+            .clone();
+        let capability = location.strip_prefix("/#").expect(&location).to_string();
         let cookie = r
             .headers
             .iter()
@@ -669,20 +884,35 @@ mod tests {
             .clone();
         assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
         assert!(!cookie.contains("Domain"));
+        assert!(
+            !cookie.contains(&capability),
+            "the capability must never travel in a cookie"
+        );
         let cookie = cookie.split(';').next().unwrap().to_string();
-        let s = a.handle(&get("/api/session", &[("Cookie", &cookie)]), T0 + 2);
+        let s = a.handle(
+            &get(
+                "/api/session",
+                &[("Cookie", &cookie), ("X-Capability", &capability)],
+            ),
+            T0 + 2,
+        );
         assert_eq!(s.status, 200);
         let body = String::from_utf8(s.body).unwrap();
         let csrf = body.split('"').nth(3).unwrap().to_string();
-        (cookie, csrf)
+        Login {
+            cookie,
+            capability,
+            csrf,
+        }
     }
 
-    fn cmd(cookie: &str, csrf: &str, body: &str) -> Request {
+    fn cmd(l: &Login, body: &str) -> Request {
         post(
             "/api/command",
             &[
-                ("Cookie", cookie),
-                ("X-CSRF-Token", csrf),
+                ("Cookie", &l.cookie),
+                ("X-Capability", &l.capability),
+                ("X-CSRF-Token", &l.csrf),
                 ("Origin", &format!("http://127.0.0.1:{PORT}")),
                 ("Content-Type", "application/x-www-form-urlencoded"),
             ],
@@ -690,9 +920,20 @@ mod tests {
         )
     }
 
+    fn some_link() -> String {
+        let did = did_mini::Controller::incept_single_from_seeds(&[1; 32], &[2; 32])
+            .unwrap()
+            .did();
+        MininetLink {
+            persona: crate::name::PersonaLabel::from_did(&did).unwrap(),
+            object: None,
+        }
+        .to_link()
+    }
+
     #[test]
-    fn the_launch_token_is_single_use_and_expires() {
-        let mut a = adapter();
+    fn the_launch_token_is_single_use_expires_and_a_wrong_guess_does_not_burn_it() {
+        let a = adapter();
         let url = a.launch_url(T0).unwrap();
         let token = url.split("t=").nth(1).unwrap().to_string();
         let path = format!("/bootstrap?t={token}");
@@ -706,12 +947,24 @@ mod tests {
             T0 + BOOTSTRAP_TTL_MS + 1,
         );
         assert_eq!(late.status, 403);
-        // A wrong guess burns the real token too.
+        // A wrong guess does NOT consume the owner's token: another local
+        // process cannot lock the owner out by guessing.
         let url = a.launch_url(T0).unwrap();
         let t3 = url.split("t=").nth(1).unwrap().to_string();
         assert_eq!(a.handle(&get("/bootstrap?t=nope", &[]), T0 + 1).status, 403);
         assert_eq!(
             a.handle(&get(&format!("/bootstrap?t={t3}"), &[]), T0 + 2)
+                .status,
+            303
+        );
+        // But a run of wrong guesses withdraws it.
+        let url = a.launch_url(T0).unwrap();
+        let t4 = url.split("t=").nth(1).unwrap().to_string();
+        for _ in 0..MAX_BOOTSTRAP_FAILURES {
+            assert_eq!(a.handle(&get("/bootstrap?t=nope", &[]), T0 + 1).status, 403);
+        }
+        assert_eq!(
+            a.handle(&get(&format!("/bootstrap?t={t4}"), &[]), T0 + 2)
                 .status,
             403
         );
@@ -720,47 +973,124 @@ mod tests {
     }
 
     #[test]
-    fn a_normal_session_can_read_status_and_a_link_and_stop() {
-        let mut a = adapter();
-        let (cookie, csrf) = login(&mut a);
+    fn the_shipped_pages_form_encoding_reaches_the_core_as_the_original_link() {
+        let a = adapter();
+        let l = login(&a);
         assert_eq!(
-            a.handle(&get("/", &[("Cookie", &cookie)]), T0 + 3).status,
+            a.handle(&get("/", &[("Cookie", &l.cookie)]), T0 + 3).status,
             200
         );
-        let s = a.handle(&cmd(&cookie, &csrf, "op=status"), T0 + 4);
+        let s = a.handle(&cmd(&l, "op=status"), T0 + 4);
         assert_eq!(s.status, 200);
         assert!(String::from_utf8_lossy(&s.body).contains("\\u003cb\\u003e"));
-        let did = did_mini::Controller::incept_single_from_seeds(&[1; 32], &[2; 32])
-            .unwrap()
-            .did();
-        let link = MininetLink {
-            persona: crate::name::PersonaLabel::from_did(&did).unwrap(),
-            object: None,
-        }
-        .to_link();
-        let r = a.handle(
-            &cmd(&cookie, &csrf, &format!("op=read&link={link}")),
-            T0 + 5,
-        );
-        assert_eq!(r.status, 200);
-        let body = String::from_utf8(r.body).unwrap();
+
+        // Exactly what `'op=read&link='+encodeURIComponent(link)` sends.
+        let link = some_link();
+        let body = format!("op=read&link={}", encode_component(&link));
+        assert!(body.contains("%3A%2F%2F"), "{body}");
+        let r = a.handle(&cmd(&l, &body), T0 + 5);
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let out = String::from_utf8(r.body).unwrap();
         assert!(
-            !body.contains('<') && !body.contains('>') && !body.contains('&'),
-            "{body}"
+            !out.contains('<') && !out.contains('>') && !out.contains('&'),
+            "{out}"
         );
-        assert!(body.contains("\\u003cscript\\u003e") && body.contains("\\u2028"));
-        assert_eq!(a.core_mut().reads, vec![link]);
+        assert!(out.contains("\\u003cscript\\u003e") && out.contains("\\u2028"));
+        assert_eq!(a.core().reads.lock().unwrap().as_slice(), [link]);
+        assert_eq!(a.handle(&cmd(&l, "op=stop"), T0 + 6).status, 200);
+        assert!(a.core().stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn form_decoding_is_one_pass_bounded_and_refuses_smuggling() {
+        assert_eq!(form_decode("a%2Fb").unwrap(), "a/b");
+        assert_eq!(form_decode("plain-value_1.~").unwrap(), "plain-value_1.~");
+        for bad in [
+            "a%252Fb", // decodes to a literal %: a second decode would change it
+            "a%25b", "a+b", // no spaces in this protocol
+            "a%2", // truncated escape
+            "a%zz", "a%", "a%00b",   // control byte
+            "a%20b",   // space
+            "a%C3%A9", // non-ASCII
+            "\u{e9}",
+        ] {
+            assert!(form_decode(bad).is_err(), "{bad}");
+        }
         assert_eq!(
-            a.handle(&cmd(&cookie, &csrf, "op=stop"), T0 + 6).status,
+            form_decode(&"a".repeat(1025)).unwrap_err(),
+            AnonError::LimitExceeded
+        );
+    }
+
+    #[test]
+    fn the_command_set_is_closed_and_duplicates_are_refused() {
+        let a = adapter();
+        let l = login(&a);
+        let link = encode_component(&some_link());
+        for body in [
+            "op=fetch&url=http%3A%2F%2Fexample.com".to_string(),
+            "op=shell&arg=ls".to_string(),
+            "op=set_profile&profile=direct".to_string(),
+            "op=read".to_string(),
+            "op=read&link=https%3A%2F%2Fexample.com%2F".to_string(),
+            "op=read&link=mininet%3A%2F%2Fx.mininet.alt%2F".to_string(),
+            "op=status&extra=1".to_string(),
+            "op=status&op=stop".to_string(),
+            format!("op=read&link={link}&link={link}"),
+            String::new(),
+            "link=mininet%3A%2F%2Fx".to_string(),
+            "op=read&link=mininet%253A%252F%252Fx".to_string(),
+            "op=read&link=mininet://x+y".to_string(),
+        ] {
+            let r = a.handle(&cmd(&l, &body), T0 + 3);
+            assert_eq!(r.status, 400, "{body}");
+        }
+        assert!(!a.core().stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_cookie_alone_is_not_a_capability() {
+        let a = adapter();
+        let l = login(&a);
+        // Replaying only the cookie (what another service on this host could
+        // have observed) obtains neither the csrf token nor any command.
+        let cookie_only = get("/api/session", &[("Cookie", &l.cookie)]);
+        assert_eq!(a.handle(&cookie_only, T0 + 3).status, 403);
+        let no_cap = post(
+            "/api/command",
+            &[
+                ("Cookie", &l.cookie),
+                ("X-CSRF-Token", &l.csrf),
+                ("Origin", &format!("http://127.0.0.1:{PORT}")),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            "op=stop",
+        );
+        assert_eq!(a.handle(&no_cap, T0 + 3).status, 403);
+        let wrong_cap = post(
+            "/api/command",
+            &[
+                ("Cookie", &l.cookie),
+                ("X-Capability", "0000"),
+                ("X-CSRF-Token", &l.csrf),
+                ("Origin", &format!("http://127.0.0.1:{PORT}")),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            "op=stop",
+        );
+        assert_eq!(a.handle(&wrong_cap, T0 + 3).status, 403);
+        assert!(!a.core().stopped.load(Ordering::SeqCst));
+        // The page itself is static and needs only the cookie.
+        assert_eq!(
+            a.handle(&get("/", &[("Cookie", &l.cookie)]), T0 + 3).status,
             200
         );
-        assert!(a.core_mut().stopped);
     }
 
     #[test]
     fn dns_rebinding_wrong_host_and_cross_site_requests_are_refused() {
-        let mut a = adapter();
-        let (cookie, csrf) = login(&mut a);
+        let a = adapter();
+        let l = login(&a);
         for host in [
             "evil.example",
             "127.0.0.1",
@@ -769,20 +1099,22 @@ mod tests {
             "[::1]:7001",
         ] {
             let r = parse_request(
-                format!("GET / HTTP/1.1\r\nHost: {host}\r\nCookie: {cookie}\r\n\r\n").as_bytes(),
+                format!(
+                    "GET / HTTP/1.1\r\nHost: {host}\r\nCookie: {}\r\n\r\n",
+                    l.cookie
+                )
+                .as_bytes(),
             )
             .unwrap();
             assert_eq!(a.handle(&r, T0 + 3).status, 421, "{host}");
         }
-        // Missing Host.
         let r = parse_request(b"GET / HTTP/1.1\r\n\r\n").unwrap();
         assert_eq!(a.handle(&r, T0).status, 421);
-        // Cross-site fetch metadata and a foreign Origin on GET.
         assert_eq!(
             a.handle(
                 &get(
                     "/",
-                    &[("Cookie", &cookie), ("Sec-Fetch-Site", "cross-site")]
+                    &[("Cookie", &l.cookie), ("Sec-Fetch-Site", "cross-site")]
                 ),
                 T0 + 3
             )
@@ -793,116 +1125,81 @@ mod tests {
             a.handle(
                 &get(
                     "/",
-                    &[("Cookie", &cookie), ("Origin", "http://evil.example")]
+                    &[("Cookie", &l.cookie), ("Origin", "http://evil.example")]
                 ),
                 T0 + 3
             )
             .status,
             403
         );
-        // POST without Origin, or with a foreign one, even with a valid session + csrf.
-        let no_origin = post(
-            "/api/command",
-            &[
-                ("Cookie", &cookie),
-                ("X-CSRF-Token", &csrf),
+        for origin in [None, Some("http://evil.example")] {
+            let mut extra = vec![
+                ("Cookie", l.cookie.as_str()),
+                ("X-Capability", l.capability.as_str()),
+                ("X-CSRF-Token", l.csrf.as_str()),
                 ("Content-Type", "application/x-www-form-urlencoded"),
-            ],
-            "op=stop",
-        );
-        assert_eq!(a.handle(&no_origin, T0 + 3).status, 403);
-        let foreign = post(
-            "/api/command",
-            &[
-                ("Cookie", &cookie),
-                ("X-CSRF-Token", &csrf),
-                ("Origin", "http://evil.example"),
-                ("Content-Type", "application/x-www-form-urlencoded"),
-            ],
-            "op=stop",
-        );
-        assert_eq!(a.handle(&foreign, T0 + 3).status, 403);
-        assert!(!a.core_mut().stopped);
+            ];
+            if let Some(o) = origin {
+                extra.push(("Origin", o));
+            }
+            assert_eq!(
+                a.handle(&post("/api/command", &extra, "op=stop"), T0 + 3)
+                    .status,
+                403
+            );
+        }
+        assert!(!a.core().stopped.load(Ordering::SeqCst));
     }
 
     #[test]
     fn a_command_needs_a_session_a_csrf_token_and_the_right_content_type() {
-        let mut a = adapter();
-        let (cookie, csrf) = login(&mut a);
-        // No cookie.
-        let no_cookie = post(
-            "/api/command",
-            &[
-                ("X-CSRF-Token", &csrf),
-                ("Origin", &format!("http://127.0.0.1:{PORT}")),
-                ("Content-Type", "application/x-www-form-urlencoded"),
-            ],
-            "op=stop",
-        );
-        assert_eq!(a.handle(&no_cookie, T0 + 3).status, 403);
-        // Wrong or missing csrf.
+        let a = adapter();
+        let l = login(&a);
+        let base = |cookie: Option<&str>, csrf: &str, ct: &str| {
+            let mut extra = vec![
+                ("X-Capability", l.capability.as_str()),
+                ("X-CSRF-Token", csrf),
+                ("Content-Type", ct),
+            ];
+            let origin = format!("http://127.0.0.1:{PORT}");
+            let mut owned = vec![];
+            if let Some(c) = cookie {
+                owned.push(c.to_string());
+            }
+            extra.push(("Origin", origin.as_str()));
+            if let Some(c) = owned.first() {
+                extra.push(("Cookie", c.as_str()));
+            }
+            post("/api/command", &extra, "op=stop")
+        };
+        let ok_ct = "application/x-www-form-urlencoded";
+        assert_eq!(a.handle(&base(None, &l.csrf, ok_ct), T0 + 3).status, 403);
         assert_eq!(
-            a.handle(&cmd(&cookie, "wrong", "op=stop"), T0 + 3).status,
-            403
-        );
-        let no_csrf = post(
-            "/api/command",
-            &[
-                ("Cookie", &cookie),
-                ("Origin", &format!("http://127.0.0.1:{PORT}")),
-                ("Content-Type", "application/x-www-form-urlencoded"),
-            ],
-            "op=stop",
-        );
-        assert_eq!(a.handle(&no_csrf, T0 + 3).status, 403);
-        // JSON or text/plain "simple request" shapes are refused.
-        let json_ct = post(
-            "/api/command",
-            &[
-                ("Cookie", &cookie),
-                ("X-CSRF-Token", &csrf),
-                ("Origin", &format!("http://127.0.0.1:{PORT}")),
-                ("Content-Type", "text/plain"),
-            ],
-            "op=stop",
-        );
-        assert_eq!(a.handle(&json_ct, T0 + 3).status, 415);
-        // Expired session.
-        assert_eq!(
-            a.handle(&cmd(&cookie, &csrf, "op=stop"), T0 + SESSION_TTL_MS + 10)
+            a.handle(&base(Some(&l.cookie), "wrong", ok_ct), T0 + 3)
                 .status,
             403
         );
-        assert!(!a.core_mut().stopped);
-    }
-
-    #[test]
-    fn the_command_set_is_closed() {
-        let mut a = adapter();
-        let (cookie, csrf) = login(&mut a);
-        for body in [
-            "op=fetch&url=http://example.com",
-            "op=shell&arg=ls",
-            "op=set_profile&profile=direct",
-            "op=read",
-            "op=read&link=https://example.com/",
-            "op=read&link=mininet://x.mininet.alt/",
-            "op=status&extra=1",
-            "op=status&op=stop",
-            "",
-            "link=mininet://x",
-            "op=read&link=mininet%3A%2F%2Fx",
-        ] {
-            let r = a.handle(&cmd(&cookie, &csrf, body), T0 + 3);
-            assert_eq!(r.status, 400, "{body}");
-        }
-        assert!(!a.core_mut().stopped);
+        assert_eq!(
+            a.handle(&base(Some(&l.cookie), &l.csrf, "text/plain"), T0 + 3)
+                .status,
+            415
+        );
+        assert_eq!(
+            a.handle(
+                &base(Some(&l.cookie), &l.csrf, ok_ct),
+                T0 + SESSION_TTL_MS + 10
+            )
+            .status,
+            403,
+            "expired"
+        );
+        assert!(!a.core().stopped.load(Ordering::SeqCst));
     }
 
     #[test]
     fn unknown_paths_and_methods_are_refused() {
-        let mut a = adapter();
-        let (cookie, _) = login(&mut a);
+        let a = adapter();
+        let l = login(&a);
         for p in [
             "/etc/passwd",
             "/api",
@@ -911,12 +1208,18 @@ mod tests {
             "/app.js.map",
         ] {
             assert_eq!(
-                a.handle(&get(p, &[("Cookie", &cookie)]), T0 + 3).status,
+                a.handle(&get(p, &[("Cookie", &l.cookie)]), T0 + 3).status,
                 404,
                 "{p}"
             );
         }
-        let r = parse_request(format!("POST /app.js HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nOrigin: http://127.0.0.1:{PORT}\r\nContent-Length: 0\r\n\r\n").as_bytes()).unwrap();
+        let r = parse_request(
+            format!(
+                "POST /app.js HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nOrigin: http://127.0.0.1:{PORT}\r\nContent-Length: 0\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
         assert_eq!(a.handle(&r, T0).status, 405);
         for m in ["PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE"] {
             let raw = format!("{m} / HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -976,10 +1279,10 @@ mod tests {
 
     #[test]
     fn every_response_carries_the_hardening_headers() {
-        let mut a = adapter();
-        let (cookie, _) = login(&mut a);
+        let a = adapter();
+        let l = login(&a);
         for r in [
-            a.handle(&get("/", &[("Cookie", &cookie)]), T0 + 3),
+            a.handle(&get("/", &[("Cookie", &l.cookie)]), T0 + 3),
             a.handle(&get("/nope", &[]), T0 + 3),
             a.handle(&get("/app.js", &[]), T0 + 3),
         ] {
@@ -995,7 +1298,8 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_page_never_uses_html_injection_or_dynamic_code() {
+    fn the_bundled_page_never_uses_html_injection_or_dynamic_code_and_keeps_the_capability_in_memory(
+    ) {
         for banned in [
             "innerHTML",
             "outerHTML",
@@ -1005,11 +1309,18 @@ mod tests {
             "insertAdjacentHTML",
             "setTimeout(\"",
             "<script>",
+            "localStorage",
+            "sessionStorage",
+            "document.cookie",
         ] {
             assert!(!APP_JS.contains(banned), "{banned}");
         }
         assert!(!APP_HTML.contains("<script>") && !APP_HTML.contains("onclick="));
         assert!(APP_JS.contains("textContent"));
+        // The capability is read from the fragment, removed from the address
+        // bar, and sent as a header.
+        assert!(APP_JS.contains("location.hash") && APP_JS.contains("history.replaceState"));
+        assert!(APP_JS.contains("X-Capability"));
     }
 
     #[test]
@@ -1021,66 +1332,248 @@ mod tests {
     }
 
     #[test]
-    fn the_server_loop_serves_over_a_real_loopback_socket_and_refuses_other_binds() {
-        use std::net::{TcpListener, TcpStream};
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut a = Adapter::new(
-            Core {
-                stopped: false,
-                reads: vec![],
-            },
-            port,
-        )
-        .unwrap();
+    fn a_huge_result_is_capped_in_items_and_bytes() {
+        struct Big;
+        impl LocalCore for Big {
+            fn status(&self) -> String {
+                String::new()
+            }
+            fn read(&self, _: &MininetLink) -> Result<Vec<(String, String)>> {
+                Ok((0..5000)
+                    .map(|i| (format!("t{i}"), "x".repeat(4096)))
+                    .collect())
+            }
+            fn stop(&self) {}
+        }
+        let a = Adapter::new(Big, PORT).unwrap();
         let url = a.launch_url(T0).unwrap();
         let token = url.split("t=").nth(1).unwrap().to_string();
+        let r = a.handle(&get(&format!("/bootstrap?t={token}"), &[]), T0 + 1);
+        let cap = r.headers.iter().find(|(k, _)| k == "Location").unwrap().1[2..].to_string();
+        let cookie = r
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Set-Cookie")
+            .unwrap()
+            .1
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let s = a.handle(
+            &get(
+                "/api/session",
+                &[("Cookie", &cookie), ("X-Capability", &cap)],
+            ),
+            T0 + 2,
+        );
+        let csrf = String::from_utf8(s.body)
+            .unwrap()
+            .split('"')
+            .nth(3)
+            .unwrap()
+            .to_string();
+        let req = post(
+            "/api/command",
+            &[
+                ("Cookie", &cookie),
+                ("X-Capability", &cap),
+                ("X-CSRF-Token", &csrf),
+                ("Origin", &format!("http://127.0.0.1:{PORT}")),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+            ],
+            &format!("op=read&link={}", encode_component(&some_link())),
+        );
+        let out = a.handle(&req, T0 + 3);
+        assert_eq!(out.status, 200);
+        assert!(
+            out.body.len() <= MAX_RESPONSE_JSON_BYTES + 64,
+            "{}",
+            out.body.len()
+        );
+        assert!(
+            String::from_utf8(out.body)
+                .unwrap()
+                .matches("\"title\"")
+                .count()
+                <= MAX_SHOWN_ITEMS
+        );
+    }
+
+    // ---- over a real loopback socket ------------------------------------
+
+    fn http(port: u16, raw: &str) -> String {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    fn fixed_now() -> u64 {
+        T0 + 1
+    }
+
+    /// Start a server thread; returns (port, adapter, stop flag, join handle).
+    fn serve(
+        c: Core,
+        request_deadline: std::time::Duration,
+    ) -> (
+        u16,
+        Arc<Adapter<Core>>,
+        Arc<AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let adapter = Arc::new(Adapter::new(c, port).unwrap());
+        let done = Arc::new(AtomicBool::new(false));
+        let (a2, flag) = (adapter.clone(), done.clone());
         let t = std::thread::spawn(move || {
-            let mut served = 0;
-            serve_loopback(
+            serve_loopback_with(
                 &listener,
-                &mut a,
-                || T0 + 1,
-                || {
-                    served += 1;
-                    served > 3
-                },
+                &a2,
+                fixed_now,
+                || flag.load(Ordering::SeqCst),
+                request_deadline,
             )
             .unwrap();
         });
-        let req = |raw: String| {
-            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-            s.write_all(raw.as_bytes()).unwrap();
-            let mut out = String::new();
-            s.read_to_string(&mut out).unwrap();
-            out
-        };
-        let ok = req(format!(
-            "GET /bootstrap?t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
-        ));
+        (port, adapter, done, t)
+    }
+
+    #[test]
+    fn the_server_loop_serves_a_real_socket_and_stops_without_another_connection() {
+        let (port, adapter, done, t) = serve(core(false), std::time::Duration::from_secs(5));
+        let url = adapter.launch_url(T0).unwrap();
+        let token = url.split("t=").nth(1).unwrap().to_string();
+        let ok = http(
+            port,
+            &format!("GET /bootstrap?t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
         assert!(ok.starts_with("HTTP/1.1 303"), "{ok}");
         assert!(ok.contains("Set-Cookie: mn_session=") && ok.contains("Content-Security-Policy"));
-        let bad = req("GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n".to_string());
+        assert!(ok.contains("Location: /#"), "{ok}");
+        let bad = http(port, "GET / HTTP/1.1\r\nHost: evil.example\r\n\r\n");
         assert!(bad.starts_with("HTTP/1.1 421"), "{bad}");
-        let junk = req("garbage\r\n\r\n".to_string());
+        let junk = http(port, "garbage\r\n\r\n");
         assert!(junk.starts_with("HTTP/1.1 400"), "{junk}");
+        done.store(true, Ordering::SeqCst);
         t.join().unwrap();
 
         // A listener on a non-loopback address is refused before accepting.
         if let Ok(any) = TcpListener::bind("0.0.0.0:0") {
             let p = any.local_addr().unwrap().port();
-            let mut a = Adapter::new(
-                Core {
-                    stopped: false,
-                    reads: vec![],
-                },
-                p,
-            )
-            .unwrap();
+            let a = Arc::new(Adapter::new(core(false), p).unwrap());
             assert_eq!(
-                serve_loopback(&any, &mut a, || 0, || false).unwrap_err(),
+                serve_loopback(&any, &a, fixed_now, || false).unwrap_err(),
                 AnonError::ProfileDenied
             );
         }
+    }
+
+    #[test]
+    fn stop_is_served_and_effective_while_a_read_is_blocked() {
+        let (port, adapter, done, t) = serve(core(true), std::time::Duration::from_secs(5));
+        // Log in over the socket.
+        let url = adapter.launch_url(T0).unwrap();
+        let token = url.split("t=").nth(1).unwrap().to_string();
+        let boot = http(
+            port,
+            &format!("GET /bootstrap?t={token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        let cap = boot
+            .lines()
+            .find_map(|l| l.strip_prefix("Location: /#"))
+            .unwrap()
+            .trim()
+            .to_string();
+        let cookie = boot
+            .lines()
+            .find_map(|l| l.strip_prefix("Set-Cookie: "))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let sess = http(
+            port,
+            &format!(
+                "GET /api/session HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nX-Capability: {cap}\r\n\r\n"
+            ),
+        );
+        let csrf = sess
+            .split("\"csrf\":\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string();
+        let command = move |body: String| {
+            http(
+                port,
+                &format!(
+                    "POST /api/command HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nCookie: {cookie}\r\nX-Capability: {cap}\r\nX-CSRF-Token: {csrf}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            )
+        };
+        let reader = {
+            let command = command.clone();
+            let body = format!("op=read&link={}", encode_component(&some_link()));
+            std::thread::spawn(move || command(body))
+        };
+        // Wait until the read is in flight, then stop from another request.
+        for _ in 0..100 {
+            if !adapter.core().reads.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            !adapter.core().reads.lock().unwrap().is_empty(),
+            "read never started"
+        );
+        let started = std::time::Instant::now();
+        let stopped = command("op=stop".to_string());
+        assert!(stopped.contains("\"stopped\":true"), "{stopped}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        // The blocked read is released by the stop, not by its own timeout.
+        let read_reply = reader.join().unwrap();
+        assert!(read_reply.starts_with("HTTP/1.1 404"), "{read_reply}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        done.store(true, Ordering::SeqCst);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_client_that_dribbles_its_request_is_cut_off_at_the_deadline() {
+        use std::io::Write;
+        let (port, _adapter, done, t) = serve(core(false), std::time::Duration::from_millis(500));
+        let mut slow = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        slow.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        let started = std::time::Instant::now();
+        let mut cut = false;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if slow.write_all(b"X: y\r\n").is_err() {
+                cut = true;
+                break;
+            }
+        }
+        assert!(cut, "the dribbling connection should have been closed");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        // And an honest client is still served meanwhile.
+        let r = http(port, "GET /app.css HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n");
+        assert!(
+            r.starts_with("HTTP/1.1 421") || r.starts_with("HTTP/1.1 200"),
+            "{r}"
+        );
+        done.store(true, Ordering::SeqCst);
+        t.join().unwrap();
     }
 }

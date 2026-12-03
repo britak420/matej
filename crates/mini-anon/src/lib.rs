@@ -58,10 +58,13 @@ pub mod adapter;
 pub mod export;
 pub mod locator;
 pub mod name;
+pub mod node;
 pub mod onion;
-pub mod persona;
+pub mod owner;
+mod persona;
 pub mod profile;
 pub mod proto;
+pub mod publication;
 pub mod service;
 pub mod tor;
 
@@ -69,6 +72,7 @@ mod inventory;
 mod socks5;
 
 pub use adapter::{serve_loopback, Adapter, Command, LocalCore};
+pub use did_mini::Did;
 pub use error::{AnonError, Result};
 pub use export::{
     serve_objects, verify_public_batch, ExportPolicyHandle, ObjectRead, PublicExportBuilder,
@@ -76,16 +80,28 @@ pub use export::{
 };
 pub use locator::{
     LocatorBundle, LocatorPins, ServiceLocatorV1, ServiceRole, VerifiedServiceLocator,
+    MAX_BUNDLE_BYTES,
 };
+pub use mini_objects::ObjectId;
 pub use name::{MininetLink, PersonaLabel, Petnames};
+pub use node::{
+    serve_public, serve_public_with_deadline, AnonNode, PublicHost, MAX_PUBLIC_WORKERS,
+    MAX_STORED_KELS,
+};
 pub use onion::OnionV3Endpoint;
-pub use persona::{Persona, PersonaSecrets};
+pub use persona::{
+    was_delegated_then_revoked, Persona, PersonaSecrets, RetirementBundle, RetirementManifest,
+    SignerSecrets, MAX_MANIFEST_BYTES, MAX_MANIFEST_OBJECTS, MAX_RETIRED_PUBLISHERS,
+};
 pub use profile::{
-    AnonymousConnector, AnonymousReadSession, IsolationContext, LocalGrantId, NetworkBroker,
-    NetworkProfile, OperationBudget, ProfileRequirement, Purpose, QueuedIntent, RouteGrant,
+    AnonymousConnector, AnonymousReadSession, HostingGate, IsolationContext, LocalGrantId,
+    NetworkBroker, NetworkProfile, OperationBudget, ProfileRequirement, Purpose, QueuedIntent,
+    RouteGrant,
 };
 pub use proto::{serve, PublicReadRequest, PublicReadResponse, Refusal};
-pub use service::{exchange, fetch_verified, list_approved, serve_connection, serve_one};
+pub use service::{
+    exchange, fetch_verified, list_approved, serve_connection, serve_one, PublicStream,
+};
 pub use tor::{
     render_torrc, HiddenServicePorts, TorConfig, TorProcess, TorProvider, MAX_CONNECT_TIMEOUT,
 };

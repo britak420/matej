@@ -3354,3 +3354,21 @@ only uses `textContent`. 74 `mini-anon` tests (11 for the adapter, one over a
 real loopback socket). **Not done:** real-browser and fuzz testing, a wired node
 binary, per-OS URI handlers and vaults. Does not defend against other processes
 running as the same OS user. No anonymity is claimed; unaudited.
+
+### `mini-anon` node wiring (D-0570)
+
+`AnonNode` composes broker, durable locator pins, contacts, the published view
+and a connector; `serve_public` is the loopback accept loop the hidden service
+forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
+public service and the browser adapter, starts offline, prints a single-use
+launch URL and shuts down (killing Tor) when the owner presses Stop. While
+offline it starts nothing; enabling starts Tor, waits for its port, and stops the
+node with an error if Tor dies. 141 library tests plus 10 binary tests that drive
+the real binary against **stand-in `tor` scripts**. **No live Tor test**; the node holds only publisher-level signing keys (`--signer`), the persona root
+is used only by the offline `mini-anon-owner` tool, approved posts are durable
+with a withdrawal tombstone, and locator sequences come from a durable counter
+(plaintext seed files, not a vault), tested with the real binaries over a
+stand-in SOCKS path; revoked-publisher content needs a root-signed manifest;
+contacts load from files at start; no OS egress
+rules, vaults or URI handlers; supervision is Unix-only. No anonymity is
+claimed; unaudited.

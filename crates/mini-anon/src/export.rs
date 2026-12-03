@@ -70,6 +70,10 @@ impl ExportPolicyHandle {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Whether `other` is this very handle (shared state), not merely equal.
+    pub fn same_as(&self, other: &ExportPolicyHandle) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
     /// Current generation.
     pub fn generation(&self) -> u64 {
         self.inner.generation.load(Ordering::SeqCst)
@@ -96,7 +100,8 @@ impl ExportPolicyHandle {
 #[derive(Debug, Clone)]
 pub struct PublicExportView {
     persona: Did,
-    objects: HashMap<ObjectId, Vec<u8>>,
+    /// Shared, immutable: cloning a view is constant-time however large it is.
+    objects: std::sync::Arc<HashMap<ObjectId, Vec<u8>>>,
     generation: u64,
     expires_at_ms: u64,
     policy: ExportPolicyHandle,
@@ -158,7 +163,7 @@ impl PublicExportBuilder {
         }
         Ok(PublicExportView {
             persona: persona.clone(),
-            objects,
+            objects: std::sync::Arc::new(objects),
             generation: policy.generation(),
             expires_at_ms,
             policy: policy.clone(),
@@ -204,6 +209,17 @@ impl PublicExportView {
     pub fn fetch(&self, id: &ObjectId, now_ms: u64) -> Result<Option<&[u8]>> {
         self.check_live(now_ms)?;
         Ok(self.objects.get(id).map(Vec::as_slice))
+    }
+
+    /// The policy generation this view was built under.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Whether this view was built under `policy` (so that policy's stop and
+    /// revocation actually govern it).
+    pub fn is_bound_to(&self, policy: &ExportPolicyHandle) -> bool {
+        self.policy.same_as(policy)
     }
 
     /// Whether the view is still servable.
