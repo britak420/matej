@@ -7,6 +7,16 @@
 //
 // This script changes nothing about how the app builds and is not loaded by
 // the ordinary build.
+// AGP registers its per-variant tasks lazily and modifies some configurations
+// (for example `androidApis`) while creating them. Resolving a configuration
+// before that has happened makes AGP fail with "Cannot mutate the usage of
+// configuration ... after the configuration was resolved". Realizing every
+// registered task once all projects are evaluated lets AGP finish its own
+// setup first; only then does `resolveAllDependencies` resolve anything.
+gradle.projectsEvaluated {
+    gradle.rootProject.allprojects { p -> p.tasks.toList() }
+}
+
 allprojects {
     tasks.register('resolveAllDependencies') {
         notCompatibleWithConfigurationCache('resolves configurations at execution time')
@@ -19,9 +29,25 @@ allprojects {
             def failures = []
             project.configurations.matching { it.canBeResolved }.all { cfg ->
                 try {
-                    cfg.incoming.files.files.size()
+                    // Only external modules have a checksum to record. The
+                    // project's own artifacts (a test classpath contains
+                    // `project :app`) are built locally and cannot be
+                    // selected without extra variant attributes. The view is
+                    // still strict, so an external dependency that cannot be
+                    // resolved or downloaded fails the run.
+                    cfg.incoming.artifactView { view ->
+                        view.componentFilter { id ->
+                            id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                        }
+                    }.files.files.size()
                 } catch (Throwable t) {
-                    failures << "${project.path}:${cfg.name}: ${t.class.simpleName}: ${t.message?.readLines()?.first()}"
+                    // Print the whole cause chain: the top-level message of a
+                    // resolve failure rarely says what actually went wrong.
+                    def chain = []
+                    for (Throwable c = t; c != null && chain.size() < 6; c = c.cause) {
+                        chain << "${c.class.simpleName}: ${c.message?.readLines()?.first()}"
+                    }
+                    failures << "${project.path}:${cfg.name}: " + chain.join("  <-  ")
                 }
             }
             if (!failures.isEmpty()) {
