@@ -32,11 +32,20 @@ mod tests {
         out
     }
 
+    /// Shipped code only: everything before the file's test module. Tests may
+    /// dial loopback fixtures; they are not part of the product.
+    fn production(text: &str) -> &str {
+        let marker = needle(&["#[cfg(", "test)]"]);
+        text.find(&marker).map_or(text, |i| &text[..i])
+    }
+
     fn offenders(needle: &str, allowed: &[&str]) -> Vec<String> {
         sources()
             .into_iter()
             .filter(|(name, text)| {
-                name != "inventory.rs" && !allowed.contains(&name.as_str()) && text.contains(needle)
+                name != "inventory.rs"
+                    && !allowed.contains(&name.as_str())
+                    && production(text).contains(needle)
             })
             .map(|(name, _)| name)
             .collect()
