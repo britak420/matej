@@ -760,4 +760,55 @@ mod tests {
             AnonError::Expired
         );
     }
+
+    #[test]
+    fn a_service_that_trickles_its_reply_cannot_outlast_the_operation_deadline() {
+        let f = fixture();
+        let broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let grant = broker
+            .authorize_anonymous(
+                &f.locator,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                OperationBudget {
+                    deadline_ms: NOW + 500,
+                    ..budget()
+                },
+                NOW,
+            )
+            .unwrap();
+        // Completes the handshake, announces a 100-byte frame, then sends one
+        // byte every 100 ms: every individual read is well inside any
+        // per-read timeout, so only an absolute deadline can end the call.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let slow = thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut s, _) = listener.accept().unwrap();
+            serve_handshake(&mut s);
+            let mut request = [0u8; 4096];
+            let _ = s.read(&mut request);
+            let _ = s.write_all(&[0, 0, 0, 100]);
+            for _ in 0..40 {
+                thread::sleep(Duration::from_millis(100));
+                if s.write_all(&[1]).is_err() {
+                    break;
+                }
+            }
+        });
+        let session = TorProvider::new(addr)
+            .unwrap()
+            .connect_public(&broker, &grant, &f.locator, NOW)
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            list_approved(session, &f.locator).unwrap_err(),
+            AnonError::Expired
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "the whole exchange is bounded, not each read"
+        );
+        slow.join().unwrap();
+    }
 }

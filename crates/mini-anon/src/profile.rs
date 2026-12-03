@@ -491,6 +491,37 @@ pub struct AnonymousReadSession {
     received: u64,
 }
 
+/// Shuts a socket down at an absolute deadline unless dropped first. Per-read
+/// timeouts alone let a peer that trickles one byte just before each timeout
+/// hold a blocking read indefinitely; this bounds the whole exchange.
+pub(crate) struct DeadlineGuard {
+    done: Arc<AtomicBool>,
+}
+
+impl DeadlineGuard {
+    pub(crate) fn start(stream: TcpStream, limit: Duration) -> Self {
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + limit;
+            while !flag.load(Ordering::SeqCst) {
+                if Instant::now() >= deadline {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        });
+        Self { done }
+    }
+}
+
+impl Drop for DeadlineGuard {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Slack above the byte budget for response framing.
 const RESPONSE_SLACK: u64 = 4 * 1024;
 
@@ -539,7 +570,10 @@ impl AnonymousReadSession {
         let remaining = self.live.remaining()?;
         self.stream.set_read_timeout(Some(remaining))?;
         self.stream.set_write_timeout(Some(remaining))?;
+        // The absolute deadline: a peer that trickles bytes cannot outlast it.
+        let guard = DeadlineGuard::start(self.stream.try_clone()?, remaining);
         let outcome = self.bearer.send(request).and_then(|()| self.bearer.recv());
+        drop(guard);
         // A stop or profile change during the exchange wins over its result,
         // and a timeout is reported as the expiry it is.
         self.live.remaining()?;

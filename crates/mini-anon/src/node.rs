@@ -25,11 +25,11 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::net::{Shutdown, TcpListener};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use did_mini::{FreshnessPins, Kel};
 use mini_bearer::TcpBearer;
@@ -39,7 +39,8 @@ use crate::export::{ExportPolicyHandle, PublicExportView, ReadBudget};
 use crate::locator::{LocatorBundle, LocatorPins, VerifiedServiceLocator};
 use crate::name::{MininetLink, PersonaLabel};
 use crate::profile::{
-    AnonymousConnector, IsolationContext, NetworkBroker, NetworkProfile, OperationBudget, Purpose,
+    AnonymousConnector, DeadlineGuard, IsolationContext, NetworkBroker, NetworkProfile,
+    OperationBudget, Purpose,
 };
 use crate::service::{fetch_verified, list_approved, serve_connection};
 use crate::{AnonError, Result};
@@ -320,35 +321,6 @@ impl<C: AnonymousConnector> LocalCore for AnonNode<C> {
     }
 }
 
-/// Closes a connection at an absolute deadline. Dropping it ends the watch.
-struct Watchdog {
-    done: Arc<AtomicBool>,
-}
-
-impl Watchdog {
-    fn start(stream: std::net::TcpStream, limit: Duration) -> Self {
-        let done = Arc::new(AtomicBool::new(false));
-        let flag = done.clone();
-        std::thread::spawn(move || {
-            let deadline = Instant::now() + limit;
-            while !flag.load(Ordering::SeqCst) {
-                if Instant::now() >= deadline {
-                    let _ = stream.shutdown(Shutdown::Both);
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-        });
-        Self { done }
-    }
-}
-
-impl Drop for Watchdog {
-    fn drop(&mut self) {
-        self.done.store(true, Ordering::SeqCst);
-    }
-}
-
 /// Accept loop for the hidden service's loopback target. Returns when
 /// `shutdown` is set or the policy is stopped.
 pub fn serve_public(
@@ -399,7 +371,7 @@ pub fn serve_public_with_deadline(
                 // every few seconds hold the loop forever, so the whole
                 // connection also has an absolute deadline, enforced by
                 // shutting the socket down from a watchdog.
-                let watchdog = Watchdog::start(stream.try_clone()?, connection_deadline);
+                let watchdog = DeadlineGuard::start(stream.try_clone()?, connection_deadline);
                 let Ok(mut bearer) = TcpBearer::from_stream(stream) else {
                     continue;
                 };
@@ -950,7 +922,7 @@ mod tests {
         // per-read timeout, so only the absolute deadline can end it.
         let mut slow = TcpStream::connect(addr).unwrap();
         slow.write_all(&[0, 0, 0, 200]).unwrap();
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         let mut closed = false;
         for _ in 0..40 {
             thread::sleep(Duration::from_millis(100));
