@@ -3,7 +3,7 @@
     "crates": 99,
     "files": 1407,
     "headings": 4574,
-    "rust_symbols": 17049
+    "rust_symbols": 17050
   },
   "crates": {
     "askama_derive": {
@@ -10584,7 +10584,7 @@
       "title": "use mini_bearer::Bearer;"
     },
     {
-      "bytes": 9911,
+      "bytes": 10183,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
@@ -10595,8 +10595,8 @@
         "err",
         "len",
         "script",
-        "vec",
         "read",
+        "token",
         "password",
         "std",
         "const",
@@ -10606,16 +10606,16 @@
         "host",
         "result",
         "timeout",
-        "extend_from_slice",
+        "vec",
         "read_exact",
         "protocol",
         "auth",
-        "reply",
+        "extend_from_slice",
         "self"
       ],
-      "lines": 283,
+      "lines": 289,
       "path": "crates/mini-anon/src/socks5.rs",
-      "sha256": "b1ba00443dd2f6048ad40ae24b8f24a1f869781a99e999097868d59799cd556a",
+      "sha256": "6db4a3f28bfbee32f70796cd666ac5d70ea511d5a9e061b703a691c6c513dfbc",
       "symbols": [
         {
           "kind": "const",
@@ -10684,47 +10684,52 @@
         },
         {
           "kind": "fn",
-          "line": 146,
+          "line": 148,
+          "name": "token"
+        },
+        {
+          "kind": "fn",
+          "line": 152,
           "name": "script"
         },
         {
           "kind": "fn",
-          "line": 153,
+          "line": 159,
           "name": "good_reply"
         },
         {
           "kind": "fn",
-          "line": 191,
+          "line": 197,
           "name": "the_onion_name_is_sent_as_a_domain_never_resolved_locally"
         },
         {
           "kind": "fn",
-          "line": 205,
+          "line": 211,
           "name": "only_the_username_password_method_is_offered_and_accepted"
         },
         {
           "kind": "fn",
-          "line": 222,
+          "line": 228,
           "name": "proxy_failure_codes_surface_and_are_never_retried_elsewhere"
         },
         {
           "kind": "fn",
-          "line": 233,
+          "line": 239,
           "name": "malformed_replies_are_protocol_violations"
         },
         {
           "kind": "fn",
-          "line": 251,
+          "line": 257,
           "name": "domain_and_ipv6_bound_addresses_are_consumed_exactly"
         },
         {
           "kind": "fn",
-          "line": 262,
+          "line": 268,
           "name": "oversized_or_empty_inputs_are_refused_before_any_write"
         },
         {
           "kind": "fn",
-          "line": 271,
+          "line": 277,
           "name": "a_non_loopback_proxy_is_refused_without_connecting"
         }
       ],
