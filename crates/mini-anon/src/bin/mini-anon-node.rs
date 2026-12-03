@@ -33,7 +33,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mini_anon::adapter::{serve_loopback, Adapter};
-use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicLocatorRequest, PublicPostRequest};
+use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicPostRequest};
+use mini_anon::maintenance::{refresh_approved, renew_locator, RENEW_INTERVAL};
 use mini_anon::publication::PublicationStore;
 use mini_anon::VerifiedInbox;
 use mini_anon::RetirementBundle;
@@ -282,8 +283,10 @@ fn run(args: Args) -> Result<(), String> {
     // Publication is durable: approved objects and the approval log live in
     // the state directory, so a restart serves the same objects with the same
     // ids, and a withdrawn id stays withdrawn.
-    let store = PublicationStore::open(&args.state_dir.join("published"))
-        .map_err(|e| format!("publication store: {e}"))?;
+    let store = Arc::new(
+        PublicationStore::open(&args.state_dir.join("published"))
+            .map_err(|e| format!("publication store: {e}"))?,
+    );
     for id in &args.withdraw {
         let id = mini_anon::ObjectId::parse(id).map_err(|e| format!("--withdraw {id}: {e}"))?;
         store.withdraw(&id).map_err(|e| e.to_string())?;
@@ -345,6 +348,7 @@ fn run(args: Args) -> Result<(), String> {
     // listener. An offline node performs no network activity at all.
     let mut cleanup = Cleanup::default();
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let mut renewal_endpoint: Option<OnionV3Endpoint> = None;
     if args.enable_anonymous {
         // Bind the public listener first so a requested port of 0 resolves to
         // the real port Tor must forward to, and so it is listening before
@@ -382,16 +386,16 @@ fn run(args: Args) -> Result<(), String> {
             let endpoint = OnionV3Endpoint::parse(host.trim(), 80)
                 .map_err(|e| format!("tor produced an unusable onion address: {e}"))?;
             let now = now_ms();
-            let bundle = authority
-                .issue_public_locator(PublicLocatorRequest {
-                    network_id: args.network_id,
-                    endpoint,
-                    issued_at_ms: now,
-                    expires_at_ms: now + PUBLISH_TTL_MS,
-                })
-                .map_err(|e| e.to_string())?;
-            mini_durable::atomic_replace(path, &bundle.to_bytes().map_err(|e| e.to_string())?)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            renew_locator(
+                authority,
+                args.network_id,
+                endpoint.clone(),
+                path,
+                now,
+                PUBLISH_TTL_MS,
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+            renewal_endpoint = Some(endpoint);
             println!("locator: {}", path.display());
         }
         node.set_profile(NetworkProfile::AnonymousOnly);
@@ -436,6 +440,56 @@ fn run(args: Args) -> Result<(), String> {
                         }
                         node.stop_all();
                         return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }));
+        }
+    }
+
+    // A public view expires after one day even if the Tor process remains
+    // live. Renew approved bytes from the durable log, never from a cached
+    // snapshot; with an online signer and an opted-in output file also issue
+    // a new signed locator, using its durable monotonic sequence counter.
+    // Renewal itself never dials a peer or discovers a contact.
+    if args.enable_anonymous {
+        if let Some(persona) = persona {
+            let (node, shutdown, failure, store) = (
+                node.clone(),
+                cleanup.shutdown.clone(),
+                failure.clone(),
+                store.clone(),
+            );
+            let (network_id, locator_path, endpoint) =
+                (args.network_id, args.write_locator.clone(), renewal_endpoint);
+            cleanup.threads.push(std::thread::spawn(move || {
+                let mut next_renewal = std::time::Instant::now() + RENEW_INTERVAL;
+                while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
+                    if std::time::Instant::now() >= next_renewal {
+                        let outcome = (|| {
+                            refresh_approved(&node, &store, &persona, PUBLISH_TTL_MS)?;
+                            if let (Some(authority), Some(path), Some(endpoint)) =
+                                (&signer, &locator_path, &endpoint)
+                            {
+                                renew_locator(
+                                    authority,
+                                    network_id,
+                                    endpoint.clone(),
+                                    path,
+                                    now_ms(),
+                                    PUBLISH_TTL_MS,
+                                )?;
+                            }
+                            Ok::<(), mini_anon::AnonError>(())
+                        })();
+                        if let Err(e) = outcome {
+                            if let Ok(mut slot) = failure.lock() {
+                                slot.get_or_insert(format!("anonymous renewal failed: {e}"));
+                            }
+                            node.stop_all();
+                            return;
+                        }
+                        next_renewal = std::time::Instant::now() + RENEW_INTERVAL;
                     }
                     std::thread::sleep(Duration::from_millis(250));
                 }
