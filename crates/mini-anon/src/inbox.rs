@@ -269,6 +269,70 @@ mod tests {
     }
 
     #[test]
+    fn imports_retirement_proof_after_current_contact_in_the_same_scan() {
+        use mini_objects::{ObjectBuilder, ObjectType, Payload};
+
+        let state = dir("retirement");
+        let node = AnonNode::new(NET, state.join("node"), NoNetwork, clock).unwrap();
+        let mut persona = crate::Persona::create().unwrap();
+        let original = persona.publisher_kel().unwrap();
+        let old_post = ObjectBuilder::new(ObjectType::POST)
+            .timestamp_ms(NOW)
+            .payload(Payload::Public(b"old content".to_vec()))
+            .sign(&persona.did(), persona.publisher().unwrap())
+            .unwrap();
+        persona.revoke_publisher().unwrap();
+        persona.replace_publisher().unwrap();
+        let record = ServiceLocatorV1::issue(
+            NET,
+            &persona.did(),
+            persona.publisher().unwrap(),
+            ServiceRole::PublicRead,
+            1,
+            OnionV3Endpoint::from_public_key([20; 32], 80).unwrap(),
+            1,
+            NOW - 100,
+            NOW + 100_000,
+        )
+        .unwrap();
+        let locator =
+            LocatorBundle::new(&record, &persona.root_kel(), &persona.publisher_kel().unwrap())
+                .unwrap();
+        let retired = persona
+            .retirement_bundle(&original.did(), &[old_post.id().clone()], NOW)
+            .unwrap();
+
+        let mut inbox = VerifiedInbox::open(&state.join("inbox")).unwrap();
+        // Alphabetical filename order is intentionally inverted. Contacts
+        // must always be verified before retirement endorsements.
+        std::fs::write(
+            state.join("inbox/z.contact"),
+            locator.to_bytes().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            state.join("inbox/a.retirement"),
+            retired.to_bytes().unwrap(),
+        )
+        .unwrap();
+        let stats = inbox.sync(&node).unwrap();
+        assert_eq!(stats.contacts, 1);
+        assert_eq!(stats.retirements, 1);
+        assert_eq!(stats.rejected, 0);
+        assert_eq!(inbox.sync(&node).unwrap().contacts, 0);
+        drop(node);
+        // Historical proofs are deliberately reloaded from operator files on
+        // restart; only key and locator freshness pins are independently durable.
+        let node = AnonNode::new(NET, state.join("node"), NoNetwork, clock).unwrap();
+        let mut inbox = VerifiedInbox::open(&state.join("inbox")).unwrap();
+        let stats = inbox.sync(&node).unwrap();
+        assert_eq!(stats.contacts, 1);
+        assert_eq!(stats.retirements, 1);
+        drop(node);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
     fn oversized_and_noncanonical_inputs_never_create_contacts() {
         let state = dir("bounds");
         let node = AnonNode::new(NET, state.join("node"), NoNetwork, clock).unwrap();
