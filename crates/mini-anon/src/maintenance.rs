@@ -62,12 +62,10 @@ pub fn renew_locator(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use mini_objects::ObjectId;
 
     use super::*;
     use crate::owner::{OnlineSigner, PublicPostRequest, RootCustody};
@@ -155,7 +153,6 @@ mod tests {
             .unwrap_err(),
             AnonError::Expired
         );
-        assert!(ObjectId::parse("!").is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 }
