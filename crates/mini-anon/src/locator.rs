@@ -44,6 +44,8 @@ pub const MAX_LOCATOR_SIGNATURES: usize = 64;
 pub const MAX_CONFLICT_EVIDENCE: usize = 256;
 /// Most pin entries retained.
 pub const MAX_PINS: usize = 65_536;
+/// Largest valid pin file (generous per-entry bound over the entry caps).
+pub const MAX_PIN_FILE_BYTES: u64 = (MAX_PINS as u64 + MAX_CONFLICT_EVIDENCE as u64) * 512 + 64;
 const MAX_DID_BYTES: usize = 256;
 
 const LOCATOR_DOMAIN: &[u8] = b"mini-anon/service-locator/v1";
@@ -225,7 +227,10 @@ impl ServiceLocatorV1 {
     }
 
     fn digest(&self) -> Result<[u8; 32]> {
-        let bytes = self.to_bytes()?;
+        // Pin the signed payload only, never the signature witnesses: the same
+        // signed record re-encoded with signatures reordered or trimmed must
+        // not look like a different record (a forged "conflict").
+        let bytes = self.signing_bytes()?;
         let d = HashAlgorithm::Blake3.digest(&bytes);
         d.as_slice().try_into().map_err(|_| AnonError::Malformed)
     }
@@ -577,23 +582,32 @@ impl LocatorPins {
         Ok(Self { pins, conflicts })
     }
 
-    /// Persist atomically (write a sibling temp file, then rename).
+    /// Persist durably: contents are flushed before the rename and the
+    /// directory entry after it (`mini_durable::atomic_replace`), so a crash
+    /// cannot lose a pin that `save` reported as written.
     pub fn save(&self, path: &Path) -> Result<()> {
         let bytes = self.to_bytes()?;
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, &bytes)?;
-        std::fs::rename(&tmp, path)?;
+        mini_durable::atomic_replace(path, &bytes)?;
         Ok(())
     }
 
     /// Load; a missing file is an empty store, a corrupt file is an error (it is
     /// never treated as "no pins", which would reopen a rollback window).
     pub fn load(path: &Path) -> Result<Self> {
-        match std::fs::read(path) {
-            Ok(bytes) => Self::from_bytes(&bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::new()),
-            Err(e) => Err(e.into()),
+        use std::io::Read;
+        let file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
+            Err(e) => return Err(e.into()),
+        };
+        // Read at most one byte past the largest valid file, so a corrupt or
+        // hostile file cannot make startup allocate its whole length.
+        let mut bytes = Vec::new();
+        file.take(MAX_PIN_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_PIN_FILE_BYTES {
+            return Err(AnonError::LimitExceeded);
         }
+        Self::from_bytes(&bytes)
     }
 }
 
@@ -874,5 +888,35 @@ mod tests {
         huge.bytes(&bundle.locator).unwrap();
         huge.u32((MAX_KEL_PROOF_BYTES + 1) as u32);
         assert!(LocatorBundle::from_bytes(&huge.finish()).is_err());
+    }
+
+    #[test]
+    fn the_pin_digest_ignores_signature_witnesses() {
+        let f = fixture();
+        let l = issue(&f, 1, 0);
+        let mut stripped = l.clone();
+        stripped.signatures.clear();
+        assert_eq!(l.digest().unwrap(), stripped.digest().unwrap());
+        let mut other = l.clone();
+        other.sequence += 1;
+        assert_ne!(l.digest().unwrap(), other.digest().unwrap());
+    }
+
+    #[test]
+    fn pins_are_flushed_by_save_and_an_oversized_file_is_refused_without_reading_it_all() {
+        let dir = std::env::temp_dir().join(format!("mini-anon-pins-flush-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pins.bin");
+        LocatorPins::new().save(&path).unwrap();
+        assert!(LocatorPins::load(&path).is_ok());
+        let huge = dir.join("huge.bin");
+        let file = std::fs::File::create(&huge).unwrap();
+        file.set_len(MAX_PIN_FILE_BYTES + 10).unwrap();
+        assert_eq!(
+            LocatorPins::load(&huge).unwrap_err(),
+            AnonError::LimitExceeded
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

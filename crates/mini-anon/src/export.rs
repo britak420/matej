@@ -129,6 +129,11 @@ impl PublicExportBuilder {
             if object.id() != id {
                 return Err(AnonError::Object("id mismatch".into()));
             }
+            // A source may hand back an object whose public fields were
+            // changed after construction; the bytes must still hash to the id.
+            object
+                .verify_integrity(id)
+                .map_err(|e| AnonError::Object(e.to_string()))?;
             if !matches!(object.payload, Payload::Public(_)) {
                 return Err(AnonError::NotApproved);
             }
@@ -236,13 +241,22 @@ pub fn serve_objects(
     if ids.len() > budget.max_objects {
         return Err(AnonError::LimitExceeded);
     }
+    // A repeated id is a malformed request, not a way to be charged twice.
+    let mut distinct = HashSet::new();
+    if !ids.iter().all(|id| distinct.insert(id)) {
+        return Err(AnonError::Malformed);
+    }
+    // The encoded response (framing included) must fit the wire limit.
+    let max_bytes = budget
+        .max_bytes
+        .min(crate::proto::MAX_RESPONSE_BYTES - crate::proto::RESPONSE_FRAMING_ALLOWANCE);
     let mut out = Vec::new();
     let mut total = 0usize;
     for id in ids {
         // Re-checked per object so a stop or revocation lands mid-transfer.
         if let Some(bytes) = view.fetch(id, now_ms)? {
             total += bytes.len();
-            if total > budget.max_bytes {
+            if total > max_bytes {
                 return Err(AnonError::Budget);
             }
             out.push(bytes.to_vec());
@@ -470,11 +484,19 @@ mod tests {
     fn server_budgets_are_enforced() {
         let (root, dev) = actor(1);
         let a = post(&root, &dev, 1, Payload::Public(vec![0; 2000]), None);
-        let src = fake(&[&a]);
+        let b = post(&root, &dev, 2, Payload::Public(vec![1; 2000]), None);
+        let src = fake(&[&a, &b]);
         let pol = ExportPolicyHandle::new();
-        let view =
-            PublicExportBuilder::build(&root.did(), &[a.id().clone()], &src, &pol, 0, 10).unwrap();
-        let ids = [a.id().clone(), a.id().clone()];
+        let view = PublicExportBuilder::build(
+            &root.did(),
+            &[a.id().clone(), b.id().clone()],
+            &src,
+            &pol,
+            0,
+            10,
+        )
+        .unwrap();
+        let ids = [a.id().clone(), b.id().clone()];
         assert_eq!(
             serve_objects(
                 &view,
@@ -534,5 +556,40 @@ mod tests {
         assert!(verify_public_batch(&root.did(), &want, &[enc.to_bytes()], 8, 1 << 20).is_err());
         assert!(verify_public_batch(&root.did(), &want, &[vec![1, 2, 3]], 8, 1 << 20).is_err());
         assert!(verify_public_batch(&root.did(), &want, &[a.to_bytes()], 8, 4).is_err());
+    }
+
+    #[test]
+    fn duplicate_ids_and_oversized_budgets_cannot_produce_an_unreadable_response() {
+        let (root, dev) = actor(1);
+        let a = post(&root, &dev, 1, Payload::Public(b"a".to_vec()), None);
+        let src = fake(&[&a]);
+        let pol = ExportPolicyHandle::new();
+        let view =
+            PublicExportBuilder::build(&root.did(), &[a.id().clone()], &src, &pol, 0, 10).unwrap();
+        let dup = [a.id().clone(), a.id().clone()];
+        assert_eq!(
+            serve_objects(&view, &dup, ReadBudget::default(), 1).unwrap_err(),
+            AnonError::Malformed
+        );
+        // A budget above the wire limit is clamped, not honoured.
+        let huge = ReadBudget {
+            max_objects: 64,
+            max_bytes: usize::MAX,
+        };
+        assert!(serve_objects(&view, &[a.id().clone()], huge, 1).is_ok());
+    }
+
+    #[test]
+    fn an_object_altered_after_construction_is_not_exported() {
+        let (root, dev) = actor(1);
+        let mut a = post(&root, &dev, 1, Payload::Public(b"a".to_vec()), None);
+        let id = a.id().clone();
+        a.payload = Payload::Public(b"tampered".to_vec());
+        let src = Fake([(id.clone(), a)].into());
+        let pol = ExportPolicyHandle::new();
+        assert!(matches!(
+            PublicExportBuilder::build(&root.did(), &[id], &src, &pol, 0, 10).unwrap_err(),
+            AnonError::Object(_)
+        ));
     }
 }

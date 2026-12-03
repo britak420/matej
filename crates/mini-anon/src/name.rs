@@ -209,7 +209,11 @@ impl Petnames {
         if !Self::valid(name) {
             return Err(AnonError::Malformed);
         }
-        self.map.insert(name.to_ascii_lowercase(), did);
+        let key = name.to_ascii_lowercase();
+        if !self.map.contains_key(&key) && self.map.len() >= MAX_PETNAMES {
+            return Err(AnonError::LimitExceeded);
+        }
+        self.map.insert(key, did);
         Ok(())
     }
 
@@ -365,5 +369,21 @@ mod tests {
         ] {
             assert!(p.insert(bad, a.clone()).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn replace_cannot_grow_the_petname_table_past_its_limit() {
+        let mut p = Petnames::new();
+        let d = did(70);
+        for i in 0..MAX_PETNAMES {
+            p.insert(&format!("n{i}"), d.clone()).unwrap();
+        }
+        assert_eq!(
+            p.replace("brand-new", d.clone()).unwrap_err(),
+            AnonError::LimitExceeded
+        );
+        // Replacing an existing name is still allowed at the limit.
+        assert!(p.replace("n0", did(71)).is_ok());
+        assert_eq!(p.get("n0"), Some(&did(71)));
     }
 }
