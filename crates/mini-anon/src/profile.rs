@@ -18,9 +18,12 @@
 //! current policy, to reach exactly this verified endpoint.
 
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use did_mini::Did;
-use mini_bearer::TcpBearer;
+use mini_bearer::{Bearer, TcpBearer};
 
 use crate::locator::{ServiceRole, VerifiedServiceLocator};
 use crate::onion::OnionV3Endpoint;
@@ -37,6 +40,17 @@ impl LocalGrantId {
         let mut id = [0u8; 16];
         id.copy_from_slice(&r[..16]);
         Ok(Self(id))
+    }
+}
+
+impl LocalGrantId {
+    /// The id's bytes, for persisting a queued intent.
+    pub fn to_bytes(&self) -> [u8; 16] {
+        self.0
+    }
+    /// Rebuild from stored bytes.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
     }
 }
 
@@ -128,14 +142,56 @@ impl OperationBudget {
 
 /// Permission to reach exactly one verified endpoint for one purpose under one
 /// policy generation. Only the broker can make one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct RouteGrant {
     endpoint: OnionV3Endpoint,
     persona: Did,
     purpose: Purpose,
     isolation: IsolationContext,
+    /// The deadline here is already clamped to the locator's expiry.
     budget: OperationBudget,
     generation: u64,
+    #[allow(dead_code)] // read by `live()`, which the provider uses
+    shared: Arc<SharedPolicy>,
+}
+
+/// Policy state shared between the broker and every grant/session it minted,
+/// so a stop or profile change reaches work already in flight.
+#[derive(Debug, Default)]
+struct SharedPolicy {
+    generation: AtomicU64,
+    stopped: AtomicBool,
+    anonymous: AtomicBool,
+}
+
+/// What a live session re-checks before and after every exchange.
+#[derive(Debug, Clone)]
+pub(crate) struct LiveGrant {
+    shared: Arc<SharedPolicy>,
+    generation: u64,
+    deadline: Instant,
+    max_bytes: u64,
+    max_objects: u32,
+}
+
+impl LiveGrant {
+    /// Time left, or why the session may no longer be used.
+    fn remaining(&self) -> Result<Duration> {
+        if self.shared.stopped.load(Ordering::SeqCst) {
+            return Err(AnonError::Stopped);
+        }
+        if !self.shared.anonymous.load(Ordering::SeqCst) {
+            return Err(AnonError::ProfileDenied);
+        }
+        if self.shared.generation.load(Ordering::SeqCst) != self.generation {
+            return Err(AnonError::GrantInvalid);
+        }
+        let now = Instant::now();
+        if now >= self.deadline {
+            return Err(AnonError::Expired);
+        }
+        Ok(self.deadline - now)
+    }
 }
 
 impl RouteGrant {
@@ -163,6 +219,18 @@ impl RouteGrant {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+    /// The live-enforcement view handed to the session a connector opens.
+    #[allow(dead_code)] // used by the connector that opens sessions
+    pub(crate) fn live(&self, now_ms: u64) -> LiveGrant {
+        LiveGrant {
+            shared: self.shared.clone(),
+            generation: self.generation,
+            deadline: Instant::now()
+                + Duration::from_millis(self.budget.deadline_ms.saturating_sub(now_ms)),
+            max_bytes: self.budget.max_bytes,
+            max_objects: self.budget.max_objects,
+        }
+    }
     /// Whether this grant is for the locator's endpoint (a connector must check).
     pub fn matches(&self, locator: &VerifiedServiceLocator) -> bool {
         self.endpoint == *locator.endpoint() && self.persona == *locator.persona()
@@ -173,18 +241,17 @@ impl RouteGrant {
 #[derive(Debug)]
 pub struct NetworkBroker {
     profile: NetworkProfile,
-    generation: u64,
-    stopped: bool,
+    shared: Arc<SharedPolicy>,
 }
 
 impl NetworkBroker {
     /// A broker starting in `profile`.
     pub fn new(profile: NetworkProfile) -> Self {
-        Self {
-            profile,
-            generation: 0,
-            stopped: false,
-        }
+        let shared = Arc::new(SharedPolicy::default());
+        shared
+            .anonymous
+            .store(profile == NetworkProfile::AnonymousOnly, Ordering::SeqCst);
+        Self { profile, shared }
     }
 
     /// A new install: offline until the owner enables networking.
@@ -198,30 +265,35 @@ impl NetworkBroker {
     }
     /// Policy generation; changes whenever the profile or stop state changes.
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.shared.generation.load(Ordering::SeqCst)
     }
     /// Whether global stop is in effect.
     pub fn is_stopped(&self) -> bool {
-        self.stopped
+        self.shared.stopped.load(Ordering::SeqCst)
     }
 
-    /// Change the profile. Invalidates every grant minted before.
+    /// Change the profile. Invalidates every grant and open session minted
+    /// before.
     pub fn set_profile(&mut self, profile: NetworkProfile) {
         self.profile = profile;
-        self.generation += 1;
+        self.shared
+            .anonymous
+            .store(profile == NetworkProfile::AnonymousOnly, Ordering::SeqCst);
+        self.shared.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Global stop: preempts serving, retries, discovery and reads.
+    /// Global stop: preempts serving, retries, discovery and reads, including
+    /// sessions already open.
     pub fn stop(&mut self) {
-        self.stopped = true;
-        self.generation += 1;
+        self.shared.stopped.store(true, Ordering::SeqCst);
+        self.shared.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Lift a global stop. The profile is unchanged (a stop never alters what
     /// the owner chose; it only suspends it).
     pub fn resume(&mut self) {
-        self.stopped = false;
-        self.generation += 1;
+        self.shared.stopped.store(false, Ordering::SeqCst);
+        self.shared.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Mint a route grant for a verified locator, or refuse. This is the only
@@ -234,7 +306,7 @@ impl NetworkBroker {
         budget: OperationBudget,
         now_ms: u64,
     ) -> Result<RouteGrant> {
-        if self.stopped {
+        if self.is_stopped() {
             return Err(AnonError::Stopped);
         }
         if self.profile != NetworkProfile::AnonymousOnly {
@@ -242,6 +314,11 @@ impl NetworkBroker {
         }
         if now_ms > locator.expires_at_ms() {
             return Err(AnonError::Expired);
+        }
+        // Refuse a locator for a protocol this node does not speak before any
+        // route exists, instead of dialing it with the wrong framing.
+        if locator.locator().protocol_version != u16::from(crate::proto::PUBLIC_READ_VERSION) {
+            return Err(AnonError::UnsupportedVersion);
         }
         let role_ok = match purpose {
             Purpose::PublicRead => {
@@ -256,26 +333,32 @@ impl NetworkBroker {
             return Err(AnonError::ProfileDenied);
         }
         budget.validate(now_ms)?;
+        // A grant never outlives the signed authorization it came from.
+        let budget = OperationBudget {
+            deadline_ms: budget.deadline_ms.min(locator.expires_at_ms()),
+            ..budget
+        };
         Ok(RouteGrant {
             endpoint: locator.endpoint().clone(),
             persona: locator.persona().clone(),
             purpose,
             isolation,
             budget,
-            generation: self.generation,
+            generation: self.generation(),
+            shared: self.shared.clone(),
         })
     }
 
     /// Re-check a grant at use time: stop, profile, policy generation and
     /// deadline. A grant never outlives the policy it was minted under.
     pub fn revalidate(&self, grant: &RouteGrant, now_ms: u64) -> Result<()> {
-        if self.stopped {
+        if self.is_stopped() {
             return Err(AnonError::Stopped);
         }
         if self.profile != NetworkProfile::AnonymousOnly {
             return Err(AnonError::ProfileDenied);
         }
-        if grant.generation != self.generation {
+        if grant.generation != self.generation() {
             return Err(AnonError::GrantInvalid);
         }
         if now_ms > grant.budget.deadline_ms {
@@ -324,6 +407,47 @@ impl QueuedIntent {
         &self.persona
     }
 
+    /// What the operation requires.
+    pub fn requirement(&self) -> ProfileRequirement {
+        self.required
+    }
+
+    /// Canonical, bounded encoding for a durable queue.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut w = crate::codec::Writer::new();
+        w.u8(1);
+        match self.required {
+            ProfileRequirement::Anonymous => w.u8(1),
+            ProfileRequirement::LocalContact(g) => {
+                w.u8(2);
+                w.raw(&g.to_bytes());
+            }
+        }
+        w.string(self.persona.as_str())?;
+        Ok(w.finish())
+    }
+
+    /// Strict decoding of [`Self::to_bytes`]; anything else is refused.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut r = crate::codec::Reader::new(bytes);
+        if r.u8()? != 1 {
+            return Err(AnonError::UnsupportedVersion);
+        }
+        let required = match r.u8()? {
+            1 => ProfileRequirement::Anonymous,
+            2 => {
+                let id: [u8; 16] = r.take(16)?.try_into().map_err(|_| AnonError::Malformed)?;
+                ProfileRequirement::LocalContact(LocalGrantId::from_bytes(id))
+            }
+            _ => return Err(AnonError::Malformed),
+        };
+        let persona = Did::parse(r.string(256)?).map_err(|_| AnonError::Malformed)?;
+        if !r.finished() {
+            return Err(AnonError::TrailingBytes);
+        }
+        Ok(Self { required, persona })
+    }
+
     /// May this run now? It only runs under the profile it was created for:
     /// Offline queues it, stop suspends it, and no change ever *upgrades* its
     /// exposure (a local-contact intent never runs anonymously, an anonymous
@@ -348,15 +472,27 @@ impl QueuedIntent {
     }
 }
 
-/// A stream the provider actually established to the expected onion service.
+/// A stream the provider actually established to the expected onion service,
+/// with the grant that authorised it still attached.
+///
 /// Its constructor is crate-private: a caller cannot turn a raw `TcpStream`, or
-/// a claimed relay tier, into one.
+/// a claimed relay tier, into one. The raw stream is never handed out; every
+/// exchange goes through [`Self::request`], which re-checks stop, profile,
+/// policy generation and the operation deadline before and after, bounds the
+/// blocking read by the time left, and enforces the grant's byte and object
+/// limits.
 #[derive(Debug)]
 pub struct AnonymousReadSession {
     stream: TcpStream,
+    bearer: TcpBearer,
     endpoint: OnionV3Endpoint,
     isolation: IsolationContext,
+    live: LiveGrant,
+    received: u64,
 }
+
+/// Slack above the byte budget for response framing.
+const RESPONSE_SLACK: u64 = 4 * 1024;
 
 impl AnonymousReadSession {
     #[allow(dead_code)]
@@ -364,12 +500,18 @@ impl AnonymousReadSession {
         stream: TcpStream,
         endpoint: OnionV3Endpoint,
         isolation: IsolationContext,
-    ) -> Self {
-        Self {
+        live: LiveGrant,
+    ) -> Result<Self> {
+        let bearer = TcpBearer::from_stream(stream.try_clone()?)
+            .map_err(|e| AnonError::Io(e.to_string()))?;
+        Ok(Self {
             stream,
+            bearer,
             endpoint,
             isolation,
-        }
+            live,
+            received: 0,
+        })
     }
 
     /// The endpoint reached.
@@ -382,9 +524,31 @@ impl AnonymousReadSession {
         &self.isolation
     }
 
-    /// Frame-bounded bearer over the established stream.
-    pub fn into_bearer(self) -> Result<TcpBearer> {
-        TcpBearer::from_stream(self.stream).map_err(|e| AnonError::Io(e.to_string()))
+    /// The most objects the authorising grant allows.
+    pub fn max_objects(&self) -> u32 {
+        self.live.max_objects
+    }
+
+    /// The most payload bytes the authorising grant allows in total.
+    pub fn max_bytes(&self) -> u64 {
+        self.live.max_bytes
+    }
+
+    /// Send one request frame and read one response frame, under the grant.
+    pub fn request(&mut self, request: &[u8]) -> Result<Vec<u8>> {
+        let remaining = self.live.remaining()?;
+        self.stream.set_read_timeout(Some(remaining))?;
+        self.stream.set_write_timeout(Some(remaining))?;
+        let outcome = self.bearer.send(request).and_then(|()| self.bearer.recv());
+        // A stop or profile change during the exchange wins over its result,
+        // and a timeout is reported as the expiry it is.
+        self.live.remaining()?;
+        let response = outcome.map_err(|e| AnonError::Io(e.to_string()))?;
+        self.received = self.received.saturating_add(response.len() as u64);
+        if self.received > self.live.max_bytes.saturating_add(RESPONSE_SLACK) {
+            return Err(AnonError::Budget);
+        }
+        Ok(response)
     }
 }
 
@@ -626,5 +790,93 @@ mod tests {
             format!("{:?}", LocalGrantId::fresh().unwrap()),
             "LocalGrantId(..)"
         );
+    }
+
+    #[test]
+    fn a_grant_never_outlives_the_locator_that_authorised_it() {
+        let b = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let l = verified(ServiceRole::PublicRead);
+        // The locator expires at NOW + 60_000; ask for a deadline far beyond it.
+        let grant = b
+            .authorize_anonymous(
+                &l,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                OperationBudget {
+                    deadline_ms: NOW + 10_000_000,
+                    ..budget()
+                },
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(grant.budget().deadline_ms, l.expires_at_ms());
+        assert!(b.revalidate(&grant, l.expires_at_ms()).is_ok());
+        assert_eq!(
+            b.revalidate(&grant, l.expires_at_ms() + 1).unwrap_err(),
+            AnonError::Expired
+        );
+    }
+
+    #[test]
+    fn a_locator_for_another_protocol_version_gets_no_grant() {
+        let mut persona = Controller::incept_single_from_seeds(&[1; 32], &[2; 32]).unwrap();
+        let delegate =
+            Controller::incept_device_single_from_seeds(&persona.did(), &[3; 32], &[4; 32])
+                .unwrap();
+        persona
+            .delegate_device(&delegate.did(), Capabilities::SIGN)
+            .unwrap();
+        let endpoint = OnionV3Endpoint::from_public_key([6; 32], 80).unwrap();
+        let l = ServiceLocatorV1::issue(
+            NET,
+            &persona.did(),
+            &delegate,
+            ServiceRole::PublicRead,
+            2, // not the wire version this node speaks
+            endpoint,
+            1,
+            NOW - 1,
+            NOW + 60_000,
+        )
+        .unwrap()
+        .verify(
+            NET,
+            NOW,
+            &persona.kel(),
+            &delegate.kel(),
+            &mut FreshnessPins::new(),
+            &mut LocatorPins::new(),
+        )
+        .unwrap();
+        let b = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        assert_eq!(
+            ask(&b, &l, Purpose::PublicRead).unwrap_err(),
+            AnonError::UnsupportedVersion
+        );
+    }
+
+    #[test]
+    fn a_queued_intent_round_trips_and_refuses_anything_else() {
+        let persona = Controller::incept_single_from_seeds(&[8; 32], &[9; 32])
+            .unwrap()
+            .did();
+        let grant = LocalGrantId::fresh().unwrap();
+        for intent in [
+            QueuedIntent::anonymous(persona.clone()),
+            QueuedIntent::local_contact(persona.clone(), grant),
+        ] {
+            let bytes = intent.to_bytes().unwrap();
+            assert_eq!(QueuedIntent::from_bytes(&bytes).unwrap(), intent);
+            let mut trailing = bytes.clone();
+            trailing.push(0);
+            assert!(QueuedIntent::from_bytes(&trailing).is_err());
+            assert!(QueuedIntent::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+        }
+        assert_eq!(
+            QueuedIntent::local_contact(persona, grant).requirement(),
+            ProfileRequirement::LocalContact(grant)
+        );
+        assert!(QueuedIntent::from_bytes(&[9, 1]).is_err());
+        assert!(QueuedIntent::from_bytes(&[1, 7]).is_err());
     }
 }

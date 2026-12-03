@@ -2684,6 +2684,7 @@ dependencies = [
  "did-mini",
  "mini-bearer",
  "mini-crypto",
+ "mini-durable",
  "mini-objects",
  "mini-store",
  "sha3",

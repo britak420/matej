@@ -27,6 +27,8 @@ const MAX_ID_LEN: usize = 128;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 /// Largest encoded response.
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+/// Bytes reserved for response framing (version, tag, counts, length prefixes).
+pub const RESPONSE_FRAMING_ALLOWANCE: usize = 4 * 1024;
 
 /// What a reader may ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,6 +114,10 @@ impl PublicReadRequest {
                     ids.push(
                         ObjectId::parse(r.string(MAX_ID_LEN)?).map_err(|_| AnonError::Malformed)?,
                     );
+                }
+                let mut seen = std::collections::HashSet::new();
+                if !ids.iter().all(|id| seen.insert(id.as_str())) {
+                    return Err(AnonError::Malformed);
                 }
                 Self::FetchObjects { persona, ids }
             }
@@ -207,7 +213,11 @@ pub fn serve(view: &PublicExportView, request: &[u8], budget: ReadBudget, now_ms
         Err(_) => PublicReadResponse::Refused(Refusal::BadRequest),
         Ok(req) => answer(view, req, budget, now_ms),
     };
-    response.to_bytes().unwrap_or_else(|_| {
+    let encoded = response
+        .to_bytes()
+        .ok()
+        .filter(|b| b.len() <= MAX_RESPONSE_BYTES);
+    encoded.unwrap_or_else(|| {
         PublicReadResponse::Refused(Refusal::BadRequest)
             .to_bytes()
             .unwrap_or_default()
@@ -378,5 +388,20 @@ mod tests {
         // Wire version is checked on both directions.
         assert!(PublicReadRequest::from_bytes(&[9, 1]).is_err());
         assert!(PublicReadResponse::from_bytes(&[9, 3, 1]).is_err());
+    }
+
+    #[test]
+    fn duplicate_ids_are_malformed_on_the_wire() {
+        let (root, _, o, _) = setup();
+        let dup = PublicReadRequest::FetchObjects {
+            persona: root.did(),
+            ids: vec![o.id().clone(), o.id().clone()],
+        }
+        .to_bytes()
+        .unwrap();
+        assert_eq!(
+            PublicReadRequest::from_bytes(&dup).unwrap_err(),
+            AnonError::Malformed
+        );
     }
 }

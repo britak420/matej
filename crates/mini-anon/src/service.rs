@@ -11,7 +11,7 @@ use mini_objects::ObjectId;
 
 use crate::export::{verify_public_batch, PublicExportView, ReadBudget, VerifiedPublicBatch};
 use crate::locator::VerifiedServiceLocator;
-use crate::profile::{AnonymousReadSession, OperationBudget};
+use crate::profile::AnonymousReadSession;
 use crate::proto::{
     serve, PublicReadRequest, PublicReadResponse, Refusal, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
 };
@@ -30,11 +30,15 @@ pub fn serve_one<B: Bearer>(
     now_ms: u64,
 ) -> Result<()> {
     let request = bearer.recv().map_err(bearer_err)?;
-    let reply = if request.len() > MAX_REQUEST_BYTES {
+    let mut reply = if request.len() > MAX_REQUEST_BYTES {
         PublicReadResponse::Refused(Refusal::BadRequest).to_bytes()?
     } else {
         serve(view, &request, budget, now_ms)
     };
+    // Never send a frame the protocol's own reader would refuse.
+    if reply.len() > MAX_RESPONSE_BYTES {
+        reply = PublicReadResponse::Refused(Refusal::BadRequest).to_bytes()?;
+    }
     bearer.send(&reply).map_err(bearer_err)
 }
 
@@ -71,33 +75,51 @@ pub fn exchange<B: Bearer>(
     PublicReadResponse::from_bytes(&frame)
 }
 
+/// One request/response over a session, under the grant that opened it.
+fn session_exchange(
+    session: &mut AnonymousReadSession,
+    request: &PublicReadRequest,
+) -> Result<PublicReadResponse> {
+    let frame = session.request(&request.to_bytes()?)?;
+    if frame.len() > MAX_RESPONSE_BYTES {
+        return Err(AnonError::LimitExceeded);
+    }
+    PublicReadResponse::from_bytes(&frame)
+}
+
 /// Fetch objects over an established anonymous session and verify them. The
 /// session's endpoint must be the locator's; the reply is checked against the
-/// ids actually requested and the persona in the locator.
+/// ids actually requested and the persona in the locator, and the byte/object
+/// limits are the ones the *grant* authorised, not a caller-supplied budget.
 pub fn fetch_verified(
-    session: AnonymousReadSession,
+    mut session: AnonymousReadSession,
     locator: &VerifiedServiceLocator,
     ids: &[ObjectId],
-    budget: &OperationBudget,
 ) -> Result<VerifiedPublicBatch> {
     if session.endpoint() != locator.endpoint() {
         return Err(AnonError::IdentityMismatch);
     }
-    if ids.is_empty() || ids.len() > crate::proto::MAX_REQUEST_IDS {
+    if ids.is_empty()
+        || ids.len() > crate::proto::MAX_REQUEST_IDS
+        || ids.len() > session.max_objects() as usize
+    {
         return Err(AnonError::LimitExceeded);
     }
-    let mut bearer = session.into_bearer()?;
+    let mut distinct = std::collections::HashSet::new();
+    if !ids.iter().all(|id| distinct.insert(id.as_str())) {
+        return Err(AnonError::Malformed);
+    }
     let request = PublicReadRequest::FetchObjects {
         persona: locator.persona().clone(),
         ids: ids.to_vec(),
     };
-    match exchange(&mut bearer, &request)? {
+    match session_exchange(&mut session, &request)? {
         PublicReadResponse::Objects(objects) => verify_public_batch(
             locator.persona(),
             ids,
             &objects,
-            budget.max_objects,
-            budget.max_bytes,
+            session.max_objects(),
+            session.max_bytes(),
         ),
         PublicReadResponse::Refused(Refusal::Unavailable) => Err(AnonError::Stopped),
         PublicReadResponse::Refused(_) => Err(AnonError::NotApproved),
@@ -107,17 +129,16 @@ pub fn fetch_verified(
 
 /// List the approved object ids over an established anonymous session.
 pub fn list_approved(
-    session: AnonymousReadSession,
+    mut session: AnonymousReadSession,
     locator: &VerifiedServiceLocator,
 ) -> Result<Vec<ObjectId>> {
     if session.endpoint() != locator.endpoint() {
         return Err(AnonError::IdentityMismatch);
     }
-    let mut bearer = session.into_bearer()?;
     let request = PublicReadRequest::ListApproved {
         persona: locator.persona().clone(),
     };
-    match exchange(&mut bearer, &request)? {
+    match session_exchange(&mut session, &request)? {
         PublicReadResponse::Approved(ids) => Ok(ids),
         PublicReadResponse::Refused(Refusal::Unavailable) => Err(AnonError::Stopped),
         PublicReadResponse::Refused(_) => Err(AnonError::NotApproved),

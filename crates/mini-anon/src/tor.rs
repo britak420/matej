@@ -124,14 +124,12 @@ fn private_dir(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// No platform ACL is applied or verified on non-Unix targets, so a state
+/// directory could be readable by other local users. Rather than promise a
+/// private directory it cannot provide, supervision is refused there.
 #[cfg(not(unix))]
-fn private_dir(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(m) if m.is_dir() => Ok(()),
-        Ok(_) => Err(AnonError::Malformed),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(fs::create_dir_all(path)?),
-        Err(e) => Err(e.into()),
-    }
+fn private_dir(_path: &Path) -> Result<()> {
+    Err(AnonError::CapabilityDenied)
 }
 
 impl TorProcess {
@@ -218,14 +216,23 @@ impl AnonymousConnector for TorProvider {
         if !grant.matches(locator) {
             return Err(AnonError::IdentityMismatch);
         }
+        // The signed authorization must still be in force *now*, whatever the
+        // grant's own deadline says, and must be for a protocol we speak.
+        if now_ms > locator.expires_at_ms() {
+            return Err(AnonError::Expired);
+        }
+        if locator.locator().protocol_version != u16::from(crate::proto::PUBLIC_READ_VERSION) {
+            return Err(AnonError::UnsupportedVersion);
+        }
         let remaining = grant.budget().deadline_ms.saturating_sub(now_ms);
         let timeout = Duration::from_millis(remaining).min(MAX_CONNECT_TIMEOUT);
         let stream = connect_via_socks(self.socks, grant.endpoint(), grant.isolation(), timeout)?;
-        Ok(AnonymousReadSession::mint(
+        AnonymousReadSession::mint(
             stream,
             grant.endpoint().clone(),
             grant.isolation().clone(),
-        ))
+            grant.live(now_ms),
+        )
     }
 }
 
@@ -360,8 +367,7 @@ mod tests {
         let session = provider
             .connect_public(&broker, &grant, &f.locator, NOW)
             .unwrap();
-        let batch =
-            fetch_verified(session, &f.locator, &[f.object.id().clone()], &budget()).unwrap();
+        let batch = fetch_verified(session, &f.locator, &[f.object.id().clone()]).unwrap();
         assert_eq!(batch.objects.len(), 1);
         assert_eq!(batch.objects[0].id(), f.object.id());
 
@@ -476,7 +482,7 @@ mod tests {
             .connect_public(&broker, &grant, &f.locator, NOW)
             .unwrap();
         // Duplicate object in the reply: refused.
-        assert!(fetch_verified(session, &f.locator, &[f.object.id().clone()], &budget()).is_err());
+        assert!(fetch_verified(session, &f.locator, &[f.object.id().clone()]).is_err());
         server.join().unwrap();
         let _ = &f.policy;
     }
@@ -610,5 +616,126 @@ mod tests {
         linked.data_dir = link;
         assert!(TorProcess::spawn(&linked).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_open_session_stops_when_the_node_stops_or_the_profile_changes() {
+        let f = fixture();
+        let mut broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let grant = broker
+            .authorize_anonymous(
+                &f.locator,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                budget(),
+                NOW,
+            )
+            .unwrap();
+        let (addr, server) = fake_tor(&f, 1);
+        let session = TorProvider::new(addr)
+            .unwrap()
+            .connect_public(&broker, &grant, &f.locator, NOW)
+            .unwrap();
+        // The owner stops the node after the circuit is up: the next use is
+        // refused before anything is sent.
+        broker.stop();
+        assert_eq!(
+            list_approved(session, &f.locator).unwrap_err(),
+            AnonError::Stopped
+        );
+        drop(server); // the fake proxy never saw a request; let it go
+    }
+
+    #[test]
+    fn a_stalled_service_cannot_hold_the_session_past_the_operation_deadline() {
+        let f = fixture();
+        let broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let grant = broker
+            .authorize_anonymous(
+                &f.locator,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                OperationBudget {
+                    deadline_ms: NOW + 400,
+                    ..budget()
+                },
+                NOW,
+            )
+            .unwrap();
+        // A proxy that completes the handshake and then never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hold = thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            serve_handshake(&mut s);
+            thread::sleep(Duration::from_millis(1500));
+        });
+        let session = TorProvider::new(addr)
+            .unwrap()
+            .connect_public(&broker, &grant, &f.locator, NOW)
+            .unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            list_approved(session, &f.locator).unwrap_err(),
+            AnonError::Expired
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(1400),
+            "bounded wait"
+        );
+        hold.join().unwrap();
+    }
+
+    #[test]
+    fn the_grants_byte_limit_binds_the_session_not_a_caller_supplied_budget() {
+        let f = fixture();
+        let broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let grant = broker
+            .authorize_anonymous(
+                &f.locator,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                OperationBudget {
+                    max_bytes: 1,
+                    ..budget()
+                },
+                NOW,
+            )
+            .unwrap();
+        let (addr, server) = fake_tor(&f, 1);
+        let session = TorProvider::new(addr)
+            .unwrap()
+            .connect_public(&broker, &grant, &f.locator, NOW)
+            .unwrap();
+        // The service answers with a real object; the grant allowed 1 byte.
+        assert!(fetch_verified(session, &f.locator, &[f.object.id().clone()]).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn a_locator_that_expired_after_the_grant_was_minted_is_not_dialed() {
+        let f = fixture();
+        let broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let grant = broker
+            .authorize_anonymous(
+                &f.locator,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                OperationBudget {
+                    deadline_ms: NOW + 10_000_000,
+                    ..budget()
+                },
+                NOW,
+            )
+            .unwrap();
+        // Nothing listens on this port; an attempt to dial would be an I/O
+        // error, not the expiry we assert.
+        let provider = TorProvider::new("127.0.0.1:9".parse().unwrap()).unwrap();
+        assert_eq!(
+            provider
+                .connect_public(&broker, &grant, &f.locator, f.locator.expires_at_ms() + 1)
+                .unwrap_err(),
+            AnonError::Expired
+        );
     }
 }
