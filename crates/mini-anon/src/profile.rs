@@ -392,11 +392,15 @@ impl AnonymousReadSession {
 /// provider; they must refuse a grant that does not match the locator and must
 /// never fall back to another route.
 pub trait AnonymousConnector {
-    /// Connect for `grant`, to the endpoint of `locator`.
+    /// Connect for `grant`, to the endpoint of `locator`. The broker is
+    /// consulted again at use time, so a stop or profile change since the
+    /// grant was minted refuses the connection.
     fn connect_public(
         &self,
+        broker: &NetworkBroker,
         grant: &RouteGrant,
         locator: &VerifiedServiceLocator,
+        now_ms: u64,
     ) -> Result<AnonymousReadSession>;
 }
 

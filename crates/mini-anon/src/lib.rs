@@ -18,6 +18,12 @@
 //!   revocation, global stop and bounded dependencies.
 //! * [`proto`] — the receipt-free public-read protocol: no reader identity.
 //! * [`persona`] — independent personas with a `SIGN|POST`-only publisher.
+//! * [`tor`] — a SOCKS5 domain-CONNECT client to a
+//!   loopback proxy, a fixed-shape torrc generator, a shell-free supervised
+//!   `tor` process with a pinned binary digest, and the only
+//!   [`AnonymousConnector`]. [`service`] frames the public-read protocol over a
+//!   bearer. `inventory` (a test) fails the build if a socket or process
+//!   constructor appears outside those modules.
 //!
 //! ## What is NOT here, and NOT claimed
 //!
@@ -25,9 +31,11 @@
 //!   refuses to take a revealing route and refuses to put reader identity on
 //!   the wire. Anonymity depends on Tor, the OS, behaviour, and the owner not
 //!   linking personas by style, timing or content.
-//! * The Tor process supervisor and SOCKS5 dialer, the loopback browser
-//!   adapter, per-OS vaults and URI handlers are separate work and are not in
-//!   this crate yet. No live Tor test has been run.
+//! * The loopback browser adapter, per-OS vaults and URI handlers are separate
+//!   work and are not in this crate yet. **No live Tor test has been run**:
+//!   the SOCKS and service paths are exercised only against an in-process fake
+//!   proxy, so circuit building, onion reachability and real Tor error
+//!   behaviour are unverified.
 //! * Nothing is audited or independently reviewed. No real value may depend
 //!   on it (D-0037/D-0047).
 //! * Application-level controls cannot stop another process on the same host
@@ -47,6 +55,11 @@ pub mod onion;
 pub mod persona;
 pub mod profile;
 pub mod proto;
+pub mod service;
+pub mod tor;
+
+mod inventory;
+mod socks5;
 
 pub use error::{AnonError, Result};
 pub use export::{
@@ -64,3 +77,7 @@ pub use profile::{
     NetworkProfile, OperationBudget, ProfileRequirement, Purpose, QueuedIntent, RouteGrant,
 };
 pub use proto::{serve, PublicReadRequest, PublicReadResponse, Refusal};
+pub use service::{exchange, fetch_verified, list_approved, serve_connection, serve_one};
+pub use tor::{
+    render_torrc, HiddenServicePorts, TorConfig, TorProcess, TorProvider, MAX_CONNECT_TIMEOUT,
+};

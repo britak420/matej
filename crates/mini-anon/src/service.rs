@@ -1,0 +1,126 @@
+//! Public-read client and server over a framed bearer.
+//!
+//! Each connection carries independent request/response frames. There is no
+//! login, no session identity and no per-reader state: the server answers each
+//! request from the current [`PublicExportView`] and keeps nothing that names
+//! the reader. A connection is limited to `max_requests` so a peer cannot hold
+//! it open indefinitely.
+
+use mini_bearer::Bearer;
+use mini_objects::ObjectId;
+
+use crate::export::{verify_public_batch, PublicExportView, ReadBudget, VerifiedPublicBatch};
+use crate::locator::VerifiedServiceLocator;
+use crate::profile::{AnonymousReadSession, OperationBudget};
+use crate::proto::{
+    serve, PublicReadRequest, PublicReadResponse, Refusal, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES,
+};
+use crate::{AnonError, Result};
+
+fn bearer_err(e: mini_bearer::BearerError) -> AnonError {
+    AnonError::Io(e.to_string())
+}
+
+/// Serve exactly one request on `bearer` from `view`. Oversized requests get a
+/// typed refusal; nothing about the reader is recorded.
+pub fn serve_one<B: Bearer>(
+    bearer: &mut B,
+    view: &PublicExportView,
+    budget: ReadBudget,
+    now_ms: u64,
+) -> Result<()> {
+    let request = bearer.recv().map_err(bearer_err)?;
+    let reply = if request.len() > MAX_REQUEST_BYTES {
+        PublicReadResponse::Refused(Refusal::BadRequest).to_bytes()?
+    } else {
+        serve(view, &request, budget, now_ms)
+    };
+    bearer.send(&reply).map_err(bearer_err)
+}
+
+/// Serve up to `max_requests` requests, re-reading the view each time so a
+/// revocation takes effect between requests. `view_now` returns the current
+/// view and clock; returning `None` ends service (global stop).
+pub fn serve_connection<B: Bearer>(
+    bearer: &mut B,
+    max_requests: usize,
+    budget: ReadBudget,
+    mut view_now: impl FnMut() -> Option<(PublicExportView, u64)>,
+) -> Result<usize> {
+    let mut served = 0;
+    while served < max_requests {
+        let Some((view, now)) = view_now() else { break };
+        match serve_one(bearer, &view, budget, now) {
+            Ok(()) => served += 1,
+            Err(_) => break,
+        }
+    }
+    Ok(served)
+}
+
+/// Run one request/response exchange as a reader.
+pub fn exchange<B: Bearer>(
+    bearer: &mut B,
+    request: &PublicReadRequest,
+) -> Result<PublicReadResponse> {
+    bearer.send(&request.to_bytes()?).map_err(bearer_err)?;
+    let frame = bearer.recv().map_err(bearer_err)?;
+    if frame.len() > MAX_RESPONSE_BYTES {
+        return Err(AnonError::LimitExceeded);
+    }
+    PublicReadResponse::from_bytes(&frame)
+}
+
+/// Fetch objects over an established anonymous session and verify them. The
+/// session's endpoint must be the locator's; the reply is checked against the
+/// ids actually requested and the persona in the locator.
+pub fn fetch_verified(
+    session: AnonymousReadSession,
+    locator: &VerifiedServiceLocator,
+    ids: &[ObjectId],
+    budget: &OperationBudget,
+) -> Result<VerifiedPublicBatch> {
+    if session.endpoint() != locator.endpoint() {
+        return Err(AnonError::IdentityMismatch);
+    }
+    if ids.is_empty() || ids.len() > crate::proto::MAX_REQUEST_IDS {
+        return Err(AnonError::LimitExceeded);
+    }
+    let mut bearer = session.into_bearer()?;
+    let request = PublicReadRequest::FetchObjects {
+        persona: locator.persona().clone(),
+        ids: ids.to_vec(),
+    };
+    match exchange(&mut bearer, &request)? {
+        PublicReadResponse::Objects(objects) => verify_public_batch(
+            locator.persona(),
+            ids,
+            &objects,
+            budget.max_objects,
+            budget.max_bytes,
+        ),
+        PublicReadResponse::Refused(Refusal::Unavailable) => Err(AnonError::Stopped),
+        PublicReadResponse::Refused(_) => Err(AnonError::NotApproved),
+        PublicReadResponse::Approved(_) => Err(AnonError::Protocol),
+    }
+}
+
+/// List the approved object ids over an established anonymous session.
+pub fn list_approved(
+    session: AnonymousReadSession,
+    locator: &VerifiedServiceLocator,
+) -> Result<Vec<ObjectId>> {
+    if session.endpoint() != locator.endpoint() {
+        return Err(AnonError::IdentityMismatch);
+    }
+    let mut bearer = session.into_bearer()?;
+    let request = PublicReadRequest::ListApproved {
+        persona: locator.persona().clone(),
+    };
+    match exchange(&mut bearer, &request)? {
+        PublicReadResponse::Approved(ids) => Ok(ids),
+        PublicReadResponse::Refused(Refusal::Unavailable) => Err(AnonError::Stopped),
+        PublicReadResponse::Refused(_) => Err(AnonError::NotApproved),
+        PublicReadResponse::Objects(_) => Err(AnonError::Protocol),
+    }
+}
