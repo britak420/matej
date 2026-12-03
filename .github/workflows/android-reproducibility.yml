@@ -128,6 +128,10 @@ jobs:
             exit 1
           }
 
+      - name: Record the build start time
+        if: steps.diff.outputs.docs_only != 'true'
+        run: echo "$(date +%s%3N)" > /tmp/build-started-ms.txt
+
       - name: Build Rust mini-ffi native libraries (debug)
         if: steps.diff.outputs.docs_only != 'true'
         run: app/android/scripts/build-rust.sh debug
@@ -141,6 +145,10 @@ jobs:
       - name: Assemble debug APK
         if: steps.diff.outputs.docs_only != 'true'
         run: gradle -p app/android :app:assembleDebug --stacktrace
+
+      - name: Record the build finish time
+        if: steps.diff.outputs.docs_only != 'true'
+        run: echo "$(date +%s%3N)" > /tmp/build-finished-ms.txt
 
       # Issue #205 acceptance test 3: known non-determinism sources (zip
       # entry timestamps, build-path strings) must be either eliminated or
@@ -185,6 +193,8 @@ jobs:
             /tmp/apk-entries.txt
             /tmp/environment-digest.txt
             /tmp/commands-digest.txt
+            /tmp/build-started-ms.txt
+            /tmp/build-finished-ms.txt
           if-no-files-found: error
 
       - name: Record docs-only status for the compare job
@@ -250,15 +260,36 @@ jobs:
             "test 3." >&2
           exit 1
 
-      - name: Print the mini-provenance inputs this build would record
+      - name: Write the mini-provenance inputs this build would record
         if: steps.check.outputs.skip != 'true'
         run: |
-          echo "environment-digest: $(cat /tmp/pass1/environment-digest.txt)"
-          echo "commands-digest:    $(cat /tmp/pass1/commands-digest.txt)"
-          echo "output-digest:      $(cat /tmp/pass1/apk-sha256.txt)"
-          echo "reproducibility-group: android-aarch64-x86_64-agp9.3.0"
-          echo "Feed these into 'mini provenance record <subject-id>" \
-            "--environment-digest ... --commands-digest ... --output ..." \
-            "--group android-aarch64-x86_64-agp9.3.0' once a CI signing" \
-            "identity exists (D-0349's named follow-up) -- this job only" \
-            "computes the inputs, it does not sign or persist a claim."
+          mkdir -p /tmp/provenance
+          {
+            echo "{"
+            echo "  \"git_commit\": \"${GITHUB_SHA}\","
+            echo "  \"subject_note\": \"mini provenance record needs a Forge object id as its subject; a git commit sha is not one. The builder supplies the subject from their own store (for example the release or commit object they imported), it is deliberately not guessed here.\","
+            echo "  \"reproducibility_group\": \"android-aarch64-x86_64-agp9.3.0\","
+            echo "  \"environment_digest\": \"$(cat /tmp/pass1/environment-digest.txt)\","
+            echo "  \"commands_digest\": \"$(cat /tmp/pass1/commands-digest.txt)\","
+            echo "  \"output_digest\": \"$(cat /tmp/pass1/apk-sha256.txt)\","
+            echo "  \"network_enabled\": true,"
+            echo "  \"started_ms\": $(cat /tmp/pass1/build-started-ms.txt),"
+            echo "  \"finished_ms\": $(cat /tmp/pass1/build-finished-ms.txt)"
+            echo "}"
+          } > /tmp/provenance/provenance-inputs.json
+          cat /tmp/provenance/provenance-inputs.json
+          # D-0563 (issue #205): CI deliberately holds NO signing identity.
+          # A durable key in CI would be a single central party whose
+          # signature stands for "independent" builds. These are the exact
+          # inputs `mini provenance record` takes; each independent builder
+          # who reproduces the same output digest signs their own claim with
+          # their own identity, and `independent_agreement` counts distinct
+          # builder identities. This job computes inputs, it signs nothing.
+
+      - name: Upload the unsigned provenance inputs
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-provenance-inputs
+          path: /tmp/provenance/provenance-inputs.json
+          retention-days: 90

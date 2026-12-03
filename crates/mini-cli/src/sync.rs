@@ -182,6 +182,16 @@ pub struct ServeReleaseReport {
     pub peer: String,
 }
 
+/// What one release retrieval transferred: the sync report plus the closure
+/// derived from the objects the peer actually sent (not its advertisement),
+/// which the caller compares across peers for corroboration (D-0562).
+pub struct ReleaseRetrieval {
+    /// Transfer and verified-ingest counters.
+    pub report: RetrievalReport,
+    /// The release closure derived from the received objects.
+    pub closure: Vec<ObjectId>,
+}
+
 /// Retrieve one exact release over the existing encrypted TCP bearer/channel.
 /// The caller remains responsible for the subsequent governed verification.
 pub fn retrieve_release(
@@ -189,7 +199,7 @@ pub fn retrieve_release(
     store_path: &Path,
     addr: &str,
     release_id: &ObjectId,
-) -> Result<RetrievalReport> {
+) -> Result<ReleaseRetrieval> {
     let identity = crate::identity::load_or_init(home)?;
     let mut store = open_store(store_path)?;
     let mut cache = build_kel_cache(home, &identity)?;
@@ -226,12 +236,14 @@ pub fn retrieve_release(
     // The responder's advertised list is not trusted: the closure derived
     // from the objects it actually sent, by the same selector the serving
     // side runs, must equal it exactly before anything is stored.
-    let release = release_id.clone();
-    let check = move |objects: Vec<mini_objects::Object>| {
-        mini_forge::release_closure_from_objects(objects, &release)
-            .map_err(|_| mini_sync::SyncError::RetrievalIncomplete)
+    let derived = std::cell::RefCell::new(Vec::new());
+    let check = |objects: &[mini_objects::Object]| {
+        let ids = mini_forge::release_closure_from_objects(objects, release_id)
+            .map_err(|_| mini_sync::SyncError::RetrievalIncomplete)?;
+        *derived.borrow_mut() = ids.clone();
+        Ok(ids)
     };
-    request_retrieval_checked(
+    let report = request_retrieval_checked(
         &mut bearer,
         &mut chan,
         &mut store,
@@ -239,7 +251,11 @@ pub fn retrieve_release(
         std::slice::from_ref(release_id),
         Some(&check),
     )
-    .map_err(|e| CliError::Sync(e.to_string()))
+    .map_err(|e| CliError::Sync(e.to_string()))?;
+    Ok(ReleaseRetrieval {
+        report,
+        closure: derived.into_inner(),
+    })
 }
 
 /// Serve one exact release retrieval request. The release-specific closure

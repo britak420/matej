@@ -52,6 +52,7 @@ mod coordination;
 mod git_export;
 mod git_import;
 mod governance;
+mod links;
 mod oracle;
 mod release;
 pub use coordination::{
@@ -775,12 +776,8 @@ pub fn verify_release_artifact_only<B: Backend>(
     }
 
     // The artifact must be complete and match the attested digest.
-    let manifest_link = rel
-        .links
-        .iter()
-        .find(|l| l.rel == "artifact")
-        .ok_or(ForgeError::BadObject)?;
-    let manifest = read_manifest(&store.get(&manifest_link.target)?)?;
+    let manifest_target = links::release::artifact(&rel).ok_or(ForgeError::BadObject)?;
+    let manifest = read_manifest(&store.get(manifest_target)?)?;
     if manifest.digest != artifact_digest {
         return Err(ForgeError::ArtifactUnavailable);
     }
@@ -843,11 +840,7 @@ pub fn verify_governed_release<B: Backend>(
     if rel.object_type != ObjectType::RELEASE {
         return Err(ForgeError::BadObject);
     }
-    let claimed_project = rel
-        .links
-        .iter()
-        .find(|l| l.rel == "project")
-        .map(|l| &l.target);
+    let claimed_project = links::release::project(&rel);
     if claimed_project != Some(project_id) {
         return Err(ForgeError::BadObject);
     }
@@ -857,11 +850,8 @@ pub fn verify_governed_release<B: Backend>(
     }
 
     // 3. ...and its source commit must BE the governed canonical head.
-    let source = rel
-        .links
-        .iter()
-        .find(|l| l.rel == "commit")
-        .map(|l| l.target.clone())
+    let source = links::release::commit(&rel)
+        .cloned()
         .ok_or(ForgeError::BadObject)?;
     if source != canonical {
         return Err(ForgeError::NotCanonical);

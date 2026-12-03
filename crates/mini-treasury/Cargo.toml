@@ -17,7 +17,7 @@ did-mini = { path = "../did-mini" }
 # "zeroize" is on by default upstream, but named explicitly here so this
 # crate's own zeroization guarantee (SigningNonces, issue #93) doesn't
 # depend on that staying true by accident.
-curve25519-dalek = { version = "4", features = ["zeroize"] }
+curve25519-dalek = { version = "5", features = ["zeroize"] }
 blake3 = "1"
 mini-crypto = { path = "../mini-crypto" }
 zeroize = "1" # zeroizes FROST round-1 nonces on drop (issue #93)

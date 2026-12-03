@@ -199,7 +199,7 @@ impl SealedReplica {
 /// the final XOR-encoded replica. `data.len()` must be a positive multiple
 /// of [`NODE_SIZE`].
 pub fn seal(params: &SealParams, data: &[u8]) -> Result<SealedReplica> {
-    if data.is_empty() || data.len() % NODE_SIZE != 0 {
+    if data.is_empty() || !data.len().is_multiple_of(NODE_SIZE) {
         return Err(PorepError::InvalidDataLength { len: data.len() });
     }
     let node_count = data.len() / NODE_SIZE;

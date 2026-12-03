@@ -1,0 +1,162 @@
+name: android-dependency-verification
+
+# Issue #203 (hub #196): generate Gradle dependency-verification metadata for
+# the Android build on a real runner. It needs Google Maven, Maven Central and
+# the Gradle plugin portal, which the remote authoring environment cannot
+# reach, so this is a manually dispatched generator, not a required check.
+#
+# It produces `app/android/gradle/verification-metadata.xml` as a downloadable
+# artifact. A maintainer reviews it and commits it. Once the file is
+# committed, Gradle verifies every downloaded artifact against it by default,
+# so a tampered or substituted dependency fails `android-ci`'s assemble step
+# instead of linking silently. Nothing here weakens or replaces that build.
+#
+# Honest limits: sha256 checksums prove the bytes did not change since they
+# were recorded, not that they were safe when recorded -- the reviewer is
+# trusting the repositories at generation time. PGP signature verification is
+# not enabled here. Any dependency bump (libs.versions.toml, AGP, Kotlin)
+# needs this workflow re-run and the diff reviewed.
+on:
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - 'app/android/gradle/**'
+      - 'app/android/**/*.gradle'
+      - 'app/android/**/*.gradle.kts'
+      - 'app/android/scripts/resolve-all-dependencies.init.gradle'
+      - '.github/workflows/android-dependency-verification.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The metadata must cover what the REAL build resolves, not only what
+      # the project's declared configurations list: AGP resolves some
+      # artifacts (for example aapt2) through detached configurations at build
+      # time. So the generator runs the same build `android-ci` runs, with the
+      # same pinned toolchain, while Gradle writes the metadata.
+      - name: Install pinned Android SDK components
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Install Rust Android targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
+      - name: Install cargo-ndk 4.1.2
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build Rust mini-ffi native libraries (debug)
+        run: app/android/scripts/build-rust.sh debug
+
+      - name: Set up Gradle 9.5.0
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Write verification metadata (sha256)
+        run: |
+          rm -f app/android/gradle/verification-metadata.xml
+          gradle -p app/android --no-configuration-cache \
+            -I "$GITHUB_WORKSPACE/app/android/scripts/resolve-all-dependencies.init.gradle" \
+            --write-verification-metadata sha256 \
+            :app:assembleDebug resolveAllDependencies
+
+      - name: Show what was recorded
+        run: |
+          test -s app/android/gradle/verification-metadata.xml
+          grep -c '<component ' app/android/gradle/verification-metadata.xml
+
+      # Also print the file so it can be reviewed straight from the job log by
+      # anyone who cannot download artifacts (for example behind a proxy that
+      # blocks the artifact storage host). The markers make it extractable.
+      - name: Print the metadata for log-based review
+        run: |
+          echo "-----BEGIN VERIFICATION METADATA-----"
+          cat app/android/gradle/verification-metadata.xml
+          echo "-----END VERIFICATION METADATA-----"
+
+      - name: Upload for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-verification-metadata
+          path: app/android/gradle/verification-metadata.xml
+          retention-days: 30
+
+  # Proves the committed metadata does its job, in both directions:
+  #   1. strict verification against the committed file succeeds (nothing has
+  #      drifted, nothing is unrecorded);
+  #   2. flipping one recorded checksum makes resolution FAIL with a
+  #      verification error, i.e. a tampered or substituted dependency cannot
+  #      link silently (issue #203 acceptance 2).
+  # Step 2 edits a copy in the runner's checkout only; nothing is committed.
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4.8.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install the Android SDK platform AGP needs to configure
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle 9.5.0
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+        with:
+          gradle-version: '9.5.0'
+
+      - name: The committed metadata verifies the whole dependency graph
+        run: |
+          test -s app/android/gradle/verification-metadata.xml
+          # --info so a failure names its real cause (for example a checksum
+          # mismatch or an HTTP error) instead of only "plugin not found".
+          gradle -p app/android --no-configuration-cache --dependency-verification strict --info \
+            -I "$GITHUB_WORKSPACE/app/android/scripts/resolve-all-dependencies.init.gradle" \
+            resolveAllDependencies 2>&1 | tee /tmp/strict.log
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: A flipped checksum must fail the build
+        run: |
+          python3 - <<'PY'
+          import re
+          p = "app/android/gradle/verification-metadata.xml"
+          s = open(p).read()
+          m = re.search(r'(<artifact name="core-3\.5\.4\.jar">\s*<sha256 value=")([0-9a-f])', s)
+          assert m, "zxing core jar not found in the metadata"
+          flipped = "0" if m.group(2) != "0" else "1"
+          open(p, "w").write(s[:m.start(2)] + flipped + s[m.end(2):])
+          PY
+          if gradle -p app/android --no-configuration-cache --dependency-verification strict \
+               -I "$GITHUB_WORKSPACE/app/android/scripts/resolve-all-dependencies.init.gradle" \
+               resolveAllDependencies >/tmp/tamper.log 2>&1; then
+            echo "A tampered checksum did NOT fail the build; dependency verification is not enforcing." >&2
+            exit 1
+          fi
+          grep -q "verification" /tmp/tamper.log || {
+            echo "The build failed, but not with a dependency-verification error:" >&2
+            tail -30 /tmp/tamper.log >&2
+            exit 1
+          }
+          echo "Tampered checksum correctly failed dependency verification."
+

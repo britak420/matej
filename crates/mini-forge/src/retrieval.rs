@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use mini_objects::{ObjectId, ObjectType};
 use mini_store::{Backend, Store};
 
+use crate::links;
 use crate::{
     ForgeError, Result, APPROVE_TYPE, ATTEST_TYPE, CHAIN_TYPE, EXECUTABLE_FILE_TYPE, FILE_TYPE,
     PROJECT_TYPE, PR_TYPE, TREE_TYPE,
@@ -33,14 +34,13 @@ pub const MAX_RELEASE_RETRIEVAL_OBJECTS: usize = 4096;
 /// Compute the release closure from objects a peer actually sent, using the
 /// same selector as the serving side. The receiver uses this to refuse a
 /// responder-advertised closure that contains anything the release does not
-/// reach. The objects are consumed into an in-memory index rather than copied
-/// into a second store. Fails closed if any referenced object is absent or an
-/// object does not match its id.
+/// reach. The objects are borrowed into an index, not copied. Fails closed if
+/// any referenced object is absent or an object does not match its id.
 pub fn release_closure_from_objects(
-    objects: Vec<mini_objects::Object>,
+    objects: &[mini_objects::Object],
     release_id: &ObjectId,
 ) -> Result<Vec<ObjectId>> {
-    let mut by_id: HashMap<ObjectId, mini_objects::Object> = HashMap::with_capacity(objects.len());
+    let mut by_id: HashMap<ObjectId, &mini_objects::Object> = HashMap::with_capacity(objects.len());
     let mut incoming: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
     for object in objects {
         object
@@ -73,16 +73,16 @@ impl<B: Backend> ObjectSource for Store<B> {
     }
 }
 
-struct Received {
-    by_id: HashMap<ObjectId, mini_objects::Object>,
+struct Received<'a> {
+    by_id: HashMap<ObjectId, &'a mini_objects::Object>,
     incoming: HashMap<ObjectId, Vec<ObjectId>>,
 }
 
-impl ObjectSource for Received {
+impl ObjectSource for Received<'_> {
     fn object(&self, id: &ObjectId) -> Result<Cow<'_, mini_objects::Object>> {
         self.by_id
             .get(id)
-            .map(Cow::Borrowed)
+            .map(|object| Cow::Borrowed(*object))
             .ok_or(ForgeError::BadObject)
     }
     fn linking(&self, id: &ObjectId) -> Result<Vec<ObjectId>> {
@@ -289,11 +289,8 @@ fn select_closure<S: ObjectSource>(store: &S, release_id: &ObjectId) -> Result<V
     if release.object_type != ObjectType::RELEASE {
         return Err(ForgeError::BadObject);
     }
-    let project_id = release
-        .links
-        .iter()
-        .find(|l| l.rel == "project")
-        .map(|l| l.target.clone())
+    let project_id = links::release::project(&release)
+        .cloned()
         .ok_or(ForgeError::BadObject)?;
 
     let mut selected = Vec::new();
@@ -405,18 +402,10 @@ fn in_project(object: &mini_objects::Object, id: &ObjectId, project: &ObjectId) 
         return id == project;
     }
     if CHAIN.matches(ty) {
-        return object
-            .links
-            .iter()
-            .any(|l| l.rel == "project" && l.target == *project);
+        return links::chain::in_project(object, project);
     }
     if PR.matches(ty) {
-        return object
-            .links
-            .iter()
-            .find(|l| l.rel == "project")
-            .map(|l| &l.target)
-            == Some(project);
+        return links::pr::project(object) == Some(project);
     }
     true
 }
@@ -889,14 +878,16 @@ mod tests {
             .sign(&human.did(), &device)
             .unwrap();
         let derived = release_closure_from_objects(
-            vec![project.clone(), release.clone(), unrelated.clone()],
+            &[project.clone(), release.clone(), unrelated.clone()],
             release.id(),
         )
         .unwrap();
         assert!(derived.contains(release.id()) && derived.contains(project.id()));
         assert!(!derived.contains(unrelated.id()));
         // A missing referenced object fails closed.
-        assert!(release_closure_from_objects(vec![release.clone()], release.id()).is_err());
+        assert!(
+            release_closure_from_objects(std::slice::from_ref(&release), release.id()).is_err()
+        );
     }
 
     #[test]
@@ -1272,5 +1263,50 @@ mod tests {
         assert!(ids.contains(tree.id()));
         assert!(!ids.contains(&stray_tree), "file entry served a tree");
         assert!(!ids.contains(file.id()), "directory entry served a file");
+    }
+
+    /// The selector's forward edges must read each relation the way the
+    /// verifiers do. `links::SEMANTICS` is the single reference for that; this
+    /// test fails if an edge table drifts from it.
+    #[test]
+    fn selector_edge_modes_conform_to_the_verifiers_link_semantics() {
+        use crate::links::{Read, SEMANTICS};
+        let tables: [(&str, &[Forward]); 3] = [
+            ("release", RELEASE_EDGES),
+            ("pr", PR_EDGES),
+            ("chain", CHAIN_EDGES),
+        ];
+        let mut checked = 0;
+        for (owner, edges) in tables {
+            for edge in edges {
+                let (_, _, read) = SEMANTICS
+                    .iter()
+                    .find(|(o, r, _)| *o == owner && *r == edge.rel)
+                    .unwrap_or_else(|| panic!("{owner}.{} has no verifier semantics", edge.rel));
+                let ok = match (read, edge.mode) {
+                    (Read::First, Mode::First) => true,
+                    (Read::Any, Mode::Many) => true,
+                    // A strict relation tolerates no repeats at all.
+                    (Read::Strict, Mode::Single) => true,
+                    _ => false,
+                };
+                assert!(
+                    ok,
+                    "{owner}.{} is read {read:?} but selected {:?}",
+                    edge.rel,
+                    edge_mode_name(edge.mode)
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 5, "the conformance test checked too few edges");
+    }
+
+    fn edge_mode_name(mode: Mode) -> &'static str {
+        match mode {
+            Mode::Single => "Single",
+            Mode::First => "First",
+            Mode::Many => "Many",
+        }
     }
 }

@@ -14,7 +14,7 @@ publish = false
 # build on (D-0014's precedent) -- the raw Ristretto group only. The
 # stealth-address and ring-signature protocols built on top are
 # Mininet-owned (D-0036).
-curve25519-dalek = "4"
+curve25519-dalek = "5"
 blake3 = "1"
 mini-crypto = { path = "../mini-crypto" }
 # Gate #72 remediation (D-0517-series): a real, published, peer-reviewed
