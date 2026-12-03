@@ -170,6 +170,28 @@ impl TorProcess {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// Wait until the process is running *and* its SOCKS port accepts
+    /// connections, or fail. A process that exits early (port in use, rejected
+    /// configuration) is an error, not a silent success. This is a liveness
+    /// check on the SOCKS listener, not proof that circuits can be built.
+    pub fn wait_ready(&mut self, timeout: Duration) -> Result<()> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if !self.is_running() {
+                return Err(AnonError::Io("tor exited during startup".into()));
+            }
+            if crate::socks5::probe_loopback(self.socks, Duration::from_millis(200)) {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(AnonError::Io(
+                    "tor did not open its SOCKS port in time".into(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Terminate the process.
     pub fn stop(&mut self) {
         let _ = self.child.kill();

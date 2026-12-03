@@ -58,6 +58,12 @@ pub(crate) fn connect_via_socks(
     Ok(stream)
 }
 
+/// Whether something accepts connections at the loopback `addr` (used to wait
+/// for the supervised Tor client's SOCKS port). Refuses non-loopback addresses.
+pub(crate) fn probe_loopback(addr: SocketAddr, timeout: Duration) -> bool {
+    addr.ip().is_loopback() && TcpStream::connect_timeout(&addr, timeout).is_ok()
+}
+
 /// Run the SOCKS5 negotiation on an already-connected stream.
 pub(crate) fn handshake<S: Read + Write>(
     s: &mut S,

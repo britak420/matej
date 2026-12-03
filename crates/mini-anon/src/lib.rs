@@ -79,7 +79,7 @@ pub use locator::{
     LocatorBundle, LocatorPins, ServiceLocatorV1, ServiceRole, VerifiedServiceLocator,
 };
 pub use name::{MininetLink, PersonaLabel, Petnames};
-pub use node::{serve_public, AnonNode, ViewSlot};
+pub use node::{serve_public, serve_public_with_deadline, AnonNode, ViewSlot};
 pub use onion::OnionV3Endpoint;
 pub use persona::{Persona, PersonaSecrets};
 pub use profile::{

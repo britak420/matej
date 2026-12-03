@@ -531,8 +531,19 @@ pub fn serve_loopback<C: LocalCore>(
     if !addr.ip().is_loopback() || addr.port() != adapter.port {
         return Err(AnonError::ProfileDenied);
     }
+    // Poll, so a stop (or a supervised-process failure) ends the loop without
+    // needing one more connection to arrive.
+    listener.set_nonblocking(true)?;
     while !stop() {
-        let (mut stream, _) = listener.accept()?;
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
         stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
         let response = match read_request(&mut stream) {
@@ -1035,16 +1046,14 @@ mod tests {
         .unwrap();
         let url = a.launch_url(T0).unwrap();
         let token = url.split("t=").nth(1).unwrap().to_string();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
         let t = std::thread::spawn(move || {
-            let mut served = 0;
             serve_loopback(
                 &listener,
                 &mut a,
                 || T0 + 1,
-                || {
-                    served += 1;
-                    served > 3
-                },
+                || flag.load(std::sync::atomic::Ordering::SeqCst),
             )
             .unwrap();
         });
@@ -1064,6 +1073,8 @@ mod tests {
         assert!(bad.starts_with("HTTP/1.1 421"), "{bad}");
         let junk = req("garbage\r\n\r\n".to_string());
         assert!(junk.starts_with("HTTP/1.1 400"), "{junk}");
+        // The loop notices a stop with no further connection arriving.
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
         t.join().unwrap();
 
         // A listener on a non-loopback address is refused before accepting.

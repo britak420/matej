@@ -70,6 +70,10 @@ impl ExportPolicyHandle {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Whether `other` is this very handle (shared state), not merely equal.
+    pub fn same_as(&self, other: &ExportPolicyHandle) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
     /// Current generation.
     pub fn generation(&self) -> u64 {
         self.inner.generation.load(Ordering::SeqCst)
@@ -204,6 +208,12 @@ impl PublicExportView {
     pub fn fetch(&self, id: &ObjectId, now_ms: u64) -> Result<Option<&[u8]>> {
         self.check_live(now_ms)?;
         Ok(self.objects.get(id).map(Vec::as_slice))
+    }
+
+    /// Whether this view was built under `policy` (so that policy's stop and
+    /// revocation actually govern it).
+    pub fn is_bound_to(&self, policy: &ExportPolicyHandle) -> bool {
+        self.policy.same_as(policy)
     }
 
     /// Whether the view is still servable.

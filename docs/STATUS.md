@@ -3361,9 +3361,10 @@ running as the same OS user. No anonymity is claimed; unaudited.
 and a connector; `serve_public` is the loopback accept loop the hidden service
 forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
 public service and the browser adapter, starts offline, prints a single-use
-launch URL and shuts down (killing Tor) when the owner presses Stop. 95 library
-tests plus 2 binary tests that drive the real binary against a **stand-in `tor`
-script**. **No live Tor test**; the binary serves an empty view until the
+launch URL and shuts down (killing Tor) when the owner presses Stop. While
+offline it starts nothing; enabling starts Tor, waits for its port, and stops the
+node with an error if Tor dies. 100 library tests plus 5 binary tests that drive
+the real binary against **stand-in `tor` scripts**. **No live Tor test**; the binary serves an empty view until the
 owner's tooling publishes one; contacts load from files at start; no OS egress
 rules, vaults or URI handlers; supervision is Unix-only. No anonymity is
 claimed; unaudited.
