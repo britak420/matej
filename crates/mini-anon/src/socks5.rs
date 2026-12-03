@@ -143,6 +143,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// A fresh runtime isolation token, as the real connector sends: never a
+    /// literal secret in test source.
+    fn token() -> Vec<u8> {
+        IsolationContext::fresh().unwrap().token().into_bytes()
+    }
+
     fn script(reply: &[u8]) -> Script {
         Script {
             reply: Cursor::new(reply.to_vec()),
@@ -191,7 +197,7 @@ pub(crate) mod tests {
     fn the_onion_name_is_sent_as_a_domain_never_resolved_locally() {
         let host = "duckduckgogg42xjoc72x3sjasowoarfbgcmvfimaftt6twagswzczad.onion";
         let mut s = script(&good_reply());
-        handshake(&mut s, host, 80, b"tok").unwrap();
+        handshake(&mut s, host, 80, &token()).unwrap();
         // greeting, auth, then CONNECT with ATYP=3 and the literal hostname.
         assert_eq!(&s.sent[..3], &[5, 1, 2]);
         let connect = &s.sent[s.sent.len() - (4 + 1 + host.len() + 2)..];
@@ -205,15 +211,15 @@ pub(crate) mod tests {
     fn only_the_username_password_method_is_offered_and_accepted() {
         // Proxy picks "no authentication": refused, since isolation relies on auth.
         assert_eq!(
-            handshake(&mut script(&[5, 0]), "a.onion", 80, b"t").unwrap_err(),
+            handshake(&mut script(&[5, 0]), "a.onion", 80, &token()).unwrap_err(),
             AnonError::Protocol
         );
         assert_eq!(
-            handshake(&mut script(&[4, 2]), "a.onion", 80, b"t").unwrap_err(),
+            handshake(&mut script(&[4, 2]), "a.onion", 80, &token()).unwrap_err(),
             AnonError::Protocol
         );
         assert_eq!(
-            handshake(&mut script(&[5, 2, 1, 1]), "a.onion", 80, b"t").unwrap_err(),
+            handshake(&mut script(&[5, 2, 1, 1]), "a.onion", 80, &token()).unwrap_err(),
             AnonError::Protocol
         );
     }
@@ -223,7 +229,7 @@ pub(crate) mod tests {
         for code in [1u8, 4, 0xf0, 0xf2, 0xf7] {
             let reply = [5, 2, 1, 0, 5, code, 0, 1];
             assert_eq!(
-                handshake(&mut script(&reply), "a.onion", 80, b"t").unwrap_err(),
+                handshake(&mut script(&reply), "a.onion", 80, &token()).unwrap_err(),
                 AnonError::Proxy(code)
             );
         }
@@ -239,12 +245,12 @@ pub(crate) mod tests {
             let mut r = vec![5, 2, 1, 0];
             r.extend_from_slice(&tail);
             assert_eq!(
-                handshake(&mut script(&r), "a.onion", 80, b"t").unwrap_err(),
+                handshake(&mut script(&r), "a.onion", 80, &token()).unwrap_err(),
                 AnonError::Protocol
             );
         }
         // Truncated mid-reply is an I/O error, not a success.
-        assert!(handshake(&mut script(&[5, 2, 1, 0, 5, 0]), "a.onion", 80, b"t").is_err());
+        assert!(handshake(&mut script(&[5, 2, 1, 0, 5, 0]), "a.onion", 80, &token()).is_err());
     }
 
     #[test]
@@ -252,18 +258,18 @@ pub(crate) mod tests {
         let mut r = vec![5, 2, 1, 0, 5, 0, 0, 3, 3];
         r.extend_from_slice(b"abc");
         r.extend_from_slice(&[0, 80]);
-        assert!(handshake(&mut script(&r), "a.onion", 80, b"t").is_ok());
+        assert!(handshake(&mut script(&r), "a.onion", 80, &token()).is_ok());
         let mut r6 = vec![5, 2, 1, 0, 5, 0, 0, 4];
         r6.extend_from_slice(&[0; 18]);
-        assert!(handshake(&mut script(&r6), "a.onion", 80, b"t").is_ok());
+        assert!(handshake(&mut script(&r6), "a.onion", 80, &token()).is_ok());
     }
 
     #[test]
     fn oversized_or_empty_inputs_are_refused_before_any_write() {
         let mut s = script(&good_reply());
-        assert!(handshake(&mut s, "", 80, b"t").is_err());
-        assert!(handshake(&mut s, &"a".repeat(256), 80, b"t").is_err());
-        assert!(handshake(&mut s, "a.onion", 80, b"").is_err());
+        assert!(handshake(&mut s, "", 80, &token()).is_err());
+        assert!(handshake(&mut s, &"a".repeat(256), 80, &token()).is_err());
+        assert!(handshake(&mut s, "a.onion", 80, &Vec::<u8>::new()).is_err());
         assert!(s.sent.is_empty());
     }
 
