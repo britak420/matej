@@ -56,6 +56,7 @@ mod error;
 
 pub mod adapter;
 pub mod export;
+pub mod inbox;
 pub mod locator;
 pub mod name;
 pub mod node;
@@ -78,6 +79,7 @@ pub use export::{
     serve_objects, verify_public_batch, ExportPolicyHandle, ObjectRead, PublicExportBuilder,
     PublicExportView, ReadBudget, VerifiedPublicBatch,
 };
+pub use inbox::{InboxStats, VerifiedInbox, MAX_INBOX_FILES};
 pub use locator::{
     LocatorBundle, LocatorPins, ServiceLocatorV1, ServiceRole, VerifiedServiceLocator,
     MAX_BUNDLE_BYTES,
