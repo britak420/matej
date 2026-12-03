@@ -47,12 +47,11 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use did_mini::{verify_delegation, Did, FreshnessPins, Kel};
-use mini_bearer::TcpBearer;
 use mini_objects::{Object, ObjectId};
 
 use crate::adapter::LocalCore;
@@ -66,7 +65,8 @@ use crate::profile::{
     AnonymousConnector, DeadlineGuard, HostingGate, IsolationContext, NetworkBroker,
     NetworkProfile, OperationBudget, Purpose,
 };
-use crate::service::{fetch_verified, list_approved, serve_connection};
+use crate::proto::MAX_REQUEST_BYTES;
+use crate::service::{fetch_verified, list_approved, serve_connection, PublicStream};
 use crate::{AnonError, Result};
 
 /// Most characters of one object's text shown to the browser.
@@ -337,8 +337,6 @@ impl<C: AnonymousConnector> AnonNode<C> {
         let now = (self.clock)();
         let persona_kel = Kel::from_bytes(&bundle.persona_kel)?;
         let delegate_kel = Kel::from_bytes(&bundle.delegate_kel)?;
-        persona_kel.verify()?;
-        delegate_kel.verify()?;
         let mut inner = self.inner();
 
         let new_files = [&persona_kel, &delegate_kel]
@@ -353,25 +351,53 @@ impl<C: AnonymousConnector> AnonNode<C> {
             return Err(AnonError::LimitExceeded);
         }
 
-        inner.freshness.check_and_pin(&persona_kel)?;
-        inner.freshness.check_and_pin(&delegate_kel)?;
-        self.persist_kel(&persona_kel)?;
-        self.persist_kel(&delegate_kel)?;
-        // Apply the newer history to cached contacts; drop any whose delegate
-        // is no longer authorised.
+        // Each history is judged on its own: authenticated revocation
+        // evidence in one must not be lost because the other happens to be
+        // stale. Whatever is acceptable is made durable and applied to cached
+        // contacts first; only then is the first refusal reported.
+        let persona_fresh = persona_kel
+            .verify()
+            .map(|_| ())
+            .map_err(AnonError::from)
+            .and_then(|()| {
+                inner
+                    .freshness
+                    .check_and_pin(&persona_kel)
+                    .map_err(AnonError::from)
+            });
+        if persona_fresh.is_ok() {
+            self.persist_kel(&persona_kel)?;
+        }
+        let delegate_fresh = delegate_kel
+            .verify()
+            .map(|_| ())
+            .map_err(AnonError::from)
+            .and_then(|()| {
+                inner
+                    .freshness
+                    .check_and_pin(&delegate_kel)
+                    .map_err(AnonError::from)
+            });
+        if delegate_fresh.is_ok() {
+            self.persist_kel(&delegate_kel)?;
+        }
         for contact in inner.contacts.values_mut() {
-            if contact.persona_kel.scid() == persona_kel.scid()
+            if persona_fresh.is_ok()
+                && contact.persona_kel.scid() == persona_kel.scid()
                 && persona_kel.len() >= contact.persona_kel.len()
             {
                 contact.persona_kel = persona_kel.clone();
             }
-            if contact.delegate_kel.scid() == delegate_kel.scid()
+            if delegate_fresh.is_ok()
+                && contact.delegate_kel.scid() == delegate_kel.scid()
                 && delegate_kel.len() >= contact.delegate_kel.len()
             {
                 contact.delegate_kel = delegate_kel.clone();
             }
         }
         inner.contacts.retain(|_, c| c.authorised());
+        persona_fresh?;
+        delegate_fresh?;
 
         let Inner {
             pins,
@@ -606,15 +632,26 @@ impl<C: AnonymousConnector + Send + Sync + 'static> LocalCore for AnonNode<C> {
     }
 }
 
+/// Connections the public service handles at once. Peers arriving through Tor
+/// are indistinguishable, so this is a global bound, not a per-client one: one
+/// stalled or slow client can no longer occupy the only worker and starve
+/// everyone else, but a flood large enough to fill every slot still can. It is
+/// not a claim of resistance to a determined denial of service.
+pub const MAX_PUBLIC_WORKERS: usize = 16;
+
+/// Marker for "this connection has not been handed a view yet".
+const NOT_SERVING: u64 = u64::MAX;
+
 /// Accept loop for the hidden service's loopback target. Returns when
 /// `shutdown` is set or hosting is closed (stop, or the profile left
-/// `AnonymousOnly`).
+/// `AnonymousOnly`), after every worker has finished: workers are cancelled
+/// by the same conditions, so none outlives the call.
 pub fn serve_public(
     listener: &TcpListener,
     host: &PublicHost,
     budget: ReadBudget,
     clock: fn() -> u64,
-    shutdown: &AtomicBool,
+    shutdown: &Arc<AtomicBool>,
 ) -> Result<()> {
     serve_public_with_deadline(listener, host, budget, clock, shutdown, CONNECTION_DEADLINE)
 }
@@ -625,48 +662,88 @@ pub fn serve_public_with_deadline(
     host: &PublicHost,
     budget: ReadBudget,
     clock: fn() -> u64,
-    shutdown: &AtomicBool,
+    shutdown: &Arc<AtomicBool>,
     connection_deadline: Duration,
 ) -> Result<()> {
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(AnonError::ProfileDenied);
     }
     listener.set_nonblocking(true)?;
-    while !shutdown.load(Ordering::SeqCst) && !host.policy.is_stopped() {
-        match listener.accept() {
-            Ok((stream, peer)) => {
-                // The hidden service forwards from loopback; anything else is
-                // not Tor and is dropped without a word. So is anything that
-                // arrives while hosting is closed.
-                if !peer.ip().is_loopback() || host.closed() {
-                    continue;
-                }
-                stream.set_nonblocking(false)?;
-                stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-                stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-                // Per-read timeouts alone let a client that trickles a byte
-                // every few seconds hold the loop forever, so the whole
-                // connection also has an absolute deadline, and it is cut the
-                // moment hosting closes (offline, stop, export stop).
-                let watched = host.clone();
-                let guard =
-                    DeadlineGuard::start(stream.try_clone()?, connection_deadline, move || {
-                        watched.closed()
+    let active = AtomicUsize::new(0);
+    std::thread::scope(|scope| -> Result<()> {
+        while !shutdown.load(Ordering::SeqCst) && !host.policy.is_stopped() {
+            match listener.accept() {
+                Ok((stream, peer)) => {
+                    // The hidden service forwards from loopback; anything else
+                    // is not Tor and is dropped without a word. So is anything
+                    // that arrives while hosting is closed or every worker is
+                    // busy.
+                    if !peer.ip().is_loopback()
+                        || host.closed()
+                        || active.load(Ordering::SeqCst) >= MAX_PUBLIC_WORKERS
+                    {
+                        continue;
+                    }
+                    stream.set_nonblocking(false)?;
+                    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+                    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let (active, shutdown) = (&active, shutdown.clone());
+                    scope.spawn(move || {
+                        let _ = serve_one_connection(
+                            stream,
+                            host,
+                            budget,
+                            clock,
+                            &shutdown,
+                            connection_deadline,
+                        );
+                        active.fetch_sub(1, Ordering::SeqCst);
                     });
-                let Ok(mut bearer) = TcpBearer::from_stream(stream) else {
-                    continue;
-                };
-                let _ = serve_connection(&mut bearer, MAX_REQUESTS_PER_CONNECTION, budget, || {
-                    host.current(clock)
-                });
-                drop(guard);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return Err(e.into()),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => return Err(e.into()),
         }
-    }
+        Ok(())
+    })
+}
+
+/// One connection, end to end. A watchdog cuts the socket at the absolute
+/// deadline, the moment hosting closes or the node shuts down, and the moment
+/// the view being served is withdrawn or replaced (its policy generation is no
+/// longer current); the reply is also written in chunks that re-check that,
+/// so nothing further is sent after a withdrawal.
+fn serve_one_connection(
+    stream: std::net::TcpStream,
+    host: &PublicHost,
+    budget: ReadBudget,
+    clock: fn() -> u64,
+    shutdown: &Arc<AtomicBool>,
+    connection_deadline: Duration,
+) -> Result<()> {
+    let serving = Arc::new(AtomicU64::new(NOT_SERVING));
+    let cancelled: Arc<dyn Fn() -> bool + Send + Sync> = {
+        let (host, serving, shutdown) = (host.clone(), serving.clone(), shutdown.clone());
+        Arc::new(move || {
+            if host.closed() || shutdown.load(Ordering::SeqCst) {
+                return true;
+            }
+            let served = serving.load(Ordering::SeqCst);
+            served != NOT_SERVING && host.policy.generation() != served
+        })
+    };
+    let watch = cancelled.clone();
+    let guard = DeadlineGuard::start(stream.try_clone()?, connection_deadline, move || watch());
+    let mut bearer = PublicStream::new(stream, MAX_REQUEST_BYTES, cancelled);
+    let _ = serve_connection(&mut bearer, MAX_REQUESTS_PER_CONNECTION, budget, || {
+        let (view, now) = host.current(clock)?;
+        serving.store(view.generation(), Ordering::SeqCst);
+        Some((view, now))
+    });
+    drop(guard);
     Ok(())
 }
 
@@ -677,7 +754,7 @@ mod tests {
     use std::thread;
 
     use did_mini::{Capabilities, Controller};
-    use mini_bearer::Bearer;
+    use mini_bearer::{Bearer, TcpBearer};
     use mini_objects::{Object, ObjectBuilder, ObjectId, ObjectType, Payload};
 
     use super::*;
@@ -848,6 +925,7 @@ mod tests {
         b.send(
             &PublicReadRequest::ListApproved {
                 persona: persona.clone(),
+                after: None,
             }
             .to_bytes()
             .unwrap(),
@@ -926,20 +1004,20 @@ mod tests {
         assert!(
             !matches!(
                 raw_request(addr, &w.persona),
-                Ok(PublicReadResponse::Approved(_))
+                Ok(PublicReadResponse::Approved { .. })
             ),
             "an offline node must not serve its approved list"
         );
         publisher.set_profile(NetworkProfile::AnonymousOnly);
         assert!(matches!(
             raw_request(addr, &w.persona),
-            Ok(PublicReadResponse::Approved(ids)) if ids.len() == 1
+            Ok(PublicReadResponse::Approved { ids, .. }) if ids.len() == 1
         ));
         // Leaving AnonymousOnly closes hosting again, without a Stop.
         publisher.set_profile(NetworkProfile::Offline);
         assert!(!matches!(
             raw_request(addr, &w.persona),
-            Ok(PublicReadResponse::Approved(_))
+            Ok(PublicReadResponse::Approved { .. })
         ));
         // And an *open* connection is cut the moment hosting closes.
         publisher.set_profile(NetworkProfile::AnonymousOnly);
@@ -973,6 +1051,7 @@ mod tests {
         b.send(
             &PublicReadRequest::ListApproved {
                 persona: w.persona.clone(),
+                after: None,
             }
             .to_bytes()
             .unwrap(),
@@ -1112,7 +1191,7 @@ mod tests {
     fn the_public_service_refuses_a_non_loopback_listener() {
         let node = node("nonloop", "127.0.0.1:9");
         let listener = TcpListener::bind("0.0.0.0:0").unwrap();
-        let stop = AtomicBool::new(false);
+        let stop = Arc::new(AtomicBool::new(false));
         assert_eq!(
             serve_public(
                 &listener,
@@ -1357,7 +1436,7 @@ mod tests {
         // The loop is free again: an honest request is answered.
         assert!(matches!(
             raw_request(addr, &w.persona),
-            Ok(PublicReadResponse::Approved(_))
+            Ok(PublicReadResponse::Approved { .. })
         ));
         stop.store(true, Ordering::SeqCst);
         service.join().unwrap();
@@ -1569,6 +1648,475 @@ mod tests {
             .replace_published(&stranger.did(), vec![w.object.clone()], 600_000)
             .is_err());
         assert!(node.public_host().current(clock).is_none());
+    }
+
+    #[test]
+    fn revocation_evidence_survives_a_stale_delegate_history_in_the_same_bundle() {
+        let (mut persona, mut delegate) = rotating_persona();
+        // A locator signed before the delegate rotated, carrying the delegate's
+        // *older* history.
+        let stale_locator_bundle_parts = {
+            let l = ServiceLocatorV1::issue(
+                NET,
+                &persona.did(),
+                &delegate,
+                ServiceRole::Replica,
+                1,
+                OnionV3Endpoint::from_public_key([6; 32], 80).unwrap(),
+                1,
+                NOW - 1,
+                NOW + 600_000,
+            )
+            .unwrap();
+            (l, delegate.kel())
+        };
+        delegate.rotate().unwrap();
+        let good = issue(&persona, &delegate, ServiceRole::PublicRead, 8);
+
+        let d = dir("stale-delegate");
+        let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let node = AnonNode::new(NET, d.clone(), Never(dials.clone()), clock).unwrap();
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        node.add_contact(&good).unwrap();
+        assert_eq!(node.contact_count(), 1);
+
+        // The persona revokes the delegate. The only bundle that carries that
+        // news pairs it with the delegate's stale history, so the bundle as a
+        // whole is refused -- but the authenticated revocation must still land.
+        persona.revoke_device(&delegate.did()).unwrap();
+        let (l, old_delegate_kel) = stale_locator_bundle_parts;
+        let carrier = LocatorBundle::new(&l, &persona.kel(), &old_delegate_kel).unwrap();
+        assert!(node.add_contact(&carrier).is_err());
+        assert_eq!(node.contact_count(), 0, "the revoked contact must be gone");
+        let label = MininetLink {
+            persona: PersonaLabel::from_did(&persona.did()).unwrap(),
+            object: None,
+        };
+        assert_eq!(node.read(&label).unwrap_err(), AnonError::NotApproved);
+        assert_eq!(dials.load(Ordering::SeqCst), 0);
+        drop(node);
+
+        // After a restart the revocation is still known: the pre-revocation
+        // bundle cannot bring the contact back.
+        let node = AnonNode::new(NET, d.clone(), Never(dials), clock).unwrap();
+        assert!(node.add_contact(&good).is_err());
+        assert_eq!(node.contact_count(), 0);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_request_is_refused_from_its_header_without_reading_the_body() {
+        use std::io::{Read, Write};
+        let w = world();
+        let node = node("big-request", "127.0.0.1:9");
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        node.publish(view_for(&w, &node)).unwrap();
+        let (addr, stop, service) = start_service(&node);
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // Claim a 12 MiB request and send only the header, then wait: a server
+        // that waited for the body would hold this open until its deadline.
+        s.write_all(&(12u32 << 20).to_be_bytes()).unwrap();
+        let started = std::time::Instant::now();
+        let mut buf = [0u8; 16];
+        let n = s.read(&mut buf).unwrap_or(0);
+        assert_eq!(n, 0, "the connection should simply be closed");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "refused from the header, not after the body"
+        );
+        // One byte over the request limit is refused the same way, and the
+        // limit itself is accepted.
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(&((MAX_REQUEST_BYTES as u32) + 1).to_be_bytes())
+            .unwrap();
+        assert_eq!(s.read(&mut buf).unwrap_or(0), 0);
+        // The service is still fine for an honest client.
+        assert!(matches!(
+            raw_request(addr, &w.persona),
+            Ok(PublicReadResponse::Approved { .. })
+        ));
+        stop.store(true, Ordering::SeqCst);
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_reply_stops_being_written_the_moment_it_is_cancelled() {
+        use std::io::Read;
+        use std::sync::atomic::AtomicUsize;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let c2 = checks.clone();
+        let server = thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            // Allow exactly three chunks, then report "withdrawn".
+            let mut out = PublicStream::new(
+                s,
+                MAX_REQUEST_BYTES,
+                Arc::new(move || c2.fetch_add(1, Ordering::SeqCst) >= 3),
+            );
+            out.send(&vec![7u8; 4 * 1024 * 1024])
+        });
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut received = Vec::new();
+        let _ = c.read_to_end(&mut received);
+        assert!(
+            server.join().unwrap().is_err(),
+            "the send must report cancellation"
+        );
+        // Three 32 KiB chunks at most (the first carries the 4-byte header).
+        assert!(received.len() <= 3 * 32 * 1024, "{} bytes", received.len());
+        assert!(received.len() < 4 * 1024 * 1024 / 8);
+    }
+
+    #[test]
+    fn withdrawing_the_publication_stops_a_large_reply_in_flight() {
+        use std::io::Read;
+        let mut persona = Controller::incept_single_from_seeds(&[51; 32], &[52; 32]).unwrap();
+        let delegate =
+            Controller::incept_device_single_from_seeds(&persona.did(), &[53; 32], &[54; 32])
+                .unwrap();
+        persona
+            .delegate_device(&delegate.did(), Capabilities::SIGN.with(Capabilities::POST))
+            .unwrap();
+        // About 7.5 MiB of public objects, all requested at once.
+        let objects: Vec<Object> = (0..7u8)
+            .map(|i| {
+                ObjectBuilder::new(ObjectType::POST)
+                    .payload(Payload::Public(vec![b'a' + i; 1_040_000]))
+                    .sign(&persona.did(), &delegate)
+                    .unwrap()
+            })
+            .collect();
+        let node = node("inflight", "127.0.0.1:9");
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        node.replace_published(&persona.did(), objects.clone(), 600_000)
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let host = node.public_host();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let service = thread::spawn(move || {
+            let big = ReadBudget {
+                max_objects: 64,
+                max_bytes: 7_900_000,
+            };
+            serve_public(&listener, &host, big, clock, &flag).unwrap();
+        });
+
+        let stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut writer = TcpBearer::from_stream(stream.try_clone().unwrap()).unwrap();
+        let request = PublicReadRequest::FetchObjects {
+            persona: persona.did(),
+            ids: objects.iter().map(|o| o.id().clone()).collect(),
+        }
+        .to_bytes()
+        .unwrap();
+        writer.send(&request).unwrap();
+        // Read a little, so the reply is demonstrably under way, then stop
+        // reading long enough for the server to block on a full socket.
+        let mut reader = stream;
+        let mut got = vec![0u8; 64 * 1024];
+        reader.read_exact(&mut got).unwrap();
+        thread::sleep(Duration::from_millis(400));
+        node.unpublish();
+        // Drain whatever was already buffered; the rest must never arrive.
+        let mut total = got.len();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => total += n,
+            }
+        }
+        let full = 7 * 1_040_000;
+        eprintln!("received {total} of about {full} bytes after withdrawal");
+        assert!(
+            total < full,
+            "the whole reply was delivered after the view was withdrawn ({total} bytes)"
+        );
+        stop.store(true, Ordering::SeqCst);
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn stalled_clients_do_not_starve_an_honest_reader_and_stop_ends_them_promptly() {
+        use std::io::Write;
+        let w = world();
+        let node = node("starve", "127.0.0.1:9");
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        node.publish(view_for(&w, &node)).unwrap();
+        let (addr, stop, service) = start_service(&node);
+        // Several clients that connect, send half a header, and hold the line.
+        let mut stalled = Vec::new();
+        for _ in 0..6 {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(&[0, 0]).unwrap();
+            stalled.push(s);
+        }
+        thread::sleep(Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            raw_request(addr, &w.persona),
+            Ok(PublicReadResponse::Approved { .. })
+        ));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "an honest reader waited behind stalled clients"
+        );
+        // Stop ends the service without waiting out the 15 s connection deadline.
+        let t = std::time::Instant::now();
+        node.stop_all();
+        service.join().unwrap();
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        stop.store(true, Ordering::SeqCst);
+        drop(stalled);
+    }
+
+    #[test]
+    fn new_connections_are_dropped_only_when_every_worker_is_busy() {
+        use std::io::Write;
+        let w = world();
+        let node = node("saturate", "127.0.0.1:9");
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        node.publish(view_for(&w, &node)).unwrap();
+        let (addr, stop, service) = start_service(&node);
+        let mut held = Vec::new();
+        for _ in 0..MAX_PUBLIC_WORKERS {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(&[0]).unwrap();
+            held.push(s);
+        }
+        thread::sleep(Duration::from_millis(300));
+        // Saturated: an honest request gets nothing (documented limit).
+        assert!(!matches!(
+            raw_request(addr, &w.persona),
+            Ok(PublicReadResponse::Approved { .. })
+        ));
+        // Releasing the slots restores service.
+        drop(held);
+        thread::sleep(Duration::from_millis(300));
+        assert!(matches!(
+            raw_request(addr, &w.persona),
+            Ok(PublicReadResponse::Approved { .. })
+        ));
+        stop.store(true, Ordering::SeqCst);
+        service.join().unwrap();
+    }
+
+    /// A persona with a delegate, a verified locator bundle, and `n` signed
+    /// public posts.
+    fn many_posts(n: usize) -> (did_mini::Did, LocatorBundle, Vec<Object>) {
+        let mut persona = Controller::incept_single_from_seeds(&[81; 32], &[82; 32]).unwrap();
+        let delegate =
+            Controller::incept_device_single_from_seeds(&persona.did(), &[83; 32], &[84; 32])
+                .unwrap();
+        persona
+            .delegate_device(&delegate.did(), Capabilities::SIGN.with(Capabilities::POST))
+            .unwrap();
+        let objects = (0..n)
+            .map(|i| {
+                ObjectBuilder::new(ObjectType::POST)
+                    .payload(Payload::Public(format!("post {i}").into_bytes()))
+                    .sign(&persona.did(), &delegate)
+                    .unwrap()
+            })
+            .collect();
+        let bundle = issue(&persona, &delegate, ServiceRole::PublicRead, 8);
+        (persona.did(), bundle, objects)
+    }
+
+    #[test]
+    fn a_listing_larger_than_one_page_is_fully_traversable_in_order() {
+        let (did, bundle, objects) = many_posts(150);
+        let publisher = node("pages-pub", "127.0.0.1:9");
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
+        publisher
+            .replace_published(&did, objects.clone(), 600_000)
+            .unwrap();
+        let (addr, stop, service) = start_service(&publisher);
+        let reader = AnonNode::new(NET, dir("pages-read"), Direct(addr), clock).unwrap();
+        reader.add_contact(&bundle).unwrap();
+        reader.set_profile(NetworkProfile::AnonymousOnly);
+        let listed = reader
+            .read(&MininetLink {
+                persona: PersonaLabel::from_did(&did).unwrap(),
+                object: None,
+            })
+            .unwrap();
+        assert_eq!(listed.len(), 150, "every approved id, across 3 pages");
+        let ids: Vec<&str> = listed.iter().map(|(id, _)| id.as_str()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(ids, sorted, "ascending, no repeats");
+        let mut expected: Vec<String> = objects
+            .iter()
+            .map(|o| o.id().as_str().to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
+        stop.store(true, Ordering::SeqCst);
+        service.join().unwrap();
+    }
+
+    /// A one-connection stand-in service that answers each request with
+    /// whatever `reply` says (request number, request) -> response.
+    fn scripted_service(
+        reply: impl Fn(usize, PublicReadRequest) -> PublicReadResponse + Send + 'static,
+    ) -> (std::net::SocketAddr, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut b = TcpBearer::from_stream(s).unwrap();
+            let mut n = 0;
+            while let Ok(frame) = b.recv() {
+                let Ok(req) = PublicReadRequest::from_bytes(&frame) else {
+                    break;
+                };
+                let out = reply(n, req).to_bytes().unwrap();
+                n += 1;
+                if b.send(&out).is_err() {
+                    break;
+                }
+            }
+        });
+        (addr, h)
+    }
+
+    #[test]
+    fn a_hostile_service_cannot_corrupt_or_stretch_a_listing() {
+        let (did, bundle, objects) = many_posts(8);
+        let mut ids: Vec<ObjectId> = objects.iter().map(|o| o.id().clone()).collect();
+        ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        let link = MininetLink {
+            persona: PersonaLabel::from_did(&did).unwrap(),
+            object: None,
+        };
+        let read_against = |name: &str, svc: (std::net::SocketAddr, thread::JoinHandle<()>)| {
+            let reader = AnonNode::new(NET, dir(name), Direct(svc.0), clock).unwrap();
+            reader.add_contact(&bundle).unwrap();
+            reader.set_profile(NetworkProfile::AnonymousOnly);
+            let out = reader.read(&link);
+            drop(reader);
+            let _ = svc.1.join();
+            out
+        };
+
+        // Descending ids.
+        let (a, b) = (ids[1].clone(), ids[0].clone());
+        let out = read_against(
+            "evil-order",
+            scripted_service(move |_, _| PublicReadResponse::Approved {
+                ids: vec![a.clone(), b.clone()],
+                more: false,
+            }),
+        );
+        assert_eq!(out.unwrap_err(), AnonError::Protocol);
+
+        // A repeated id across pages (the cursor must advance).
+        let first = ids[0].clone();
+        let out = read_against(
+            "evil-repeat",
+            scripted_service(move |_, _| PublicReadResponse::Approved {
+                ids: vec![first.clone()],
+                more: true,
+            }),
+        );
+        assert_eq!(out.unwrap_err(), AnonError::Protocol);
+
+        // "More" with nothing in the page.
+        let out = read_against(
+            "evil-empty",
+            scripted_service(|_, _| PublicReadResponse::Approved {
+                ids: vec![],
+                more: true,
+            }),
+        );
+        assert_eq!(out.unwrap_err(), AnonError::Protocol);
+
+        // An endless listing: always ascending, always "more".
+        let many: Vec<ObjectId> = {
+            let (_, _, objs) = many_posts(400);
+            let mut v: Vec<ObjectId> = objs.iter().map(|o| o.id().clone()).collect();
+            v.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+            v
+        };
+        let out = read_against(
+            "evil-endless",
+            scripted_service(move |n, _| PublicReadResponse::Approved {
+                ids: vec![many[n].clone()],
+                more: true,
+            }),
+        );
+        assert_eq!(out.unwrap_err(), AnonError::LimitExceeded);
+    }
+
+    #[test]
+    fn a_publication_that_changes_between_pages_never_skips_or_repeats_a_surviving_id() {
+        let (did, _bundle, objects) = many_posts(10);
+        let node = node("page-change", "127.0.0.1:9");
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        let small = ReadBudget {
+            max_objects: 4,
+            max_bytes: 1 << 20,
+        };
+        node.replace_published(&did, objects.clone(), 600_000)
+            .unwrap();
+        let ask = |after: Option<ObjectId>| {
+            let view = node.public_host().current(clock).unwrap().0;
+            let req = PublicReadRequest::ListApproved {
+                persona: did.clone(),
+                after,
+            }
+            .to_bytes()
+            .unwrap();
+            match PublicReadResponse::from_bytes(&crate::proto::serve(&view, &req, small, NOW))
+                .unwrap()
+            {
+                PublicReadResponse::Approved { ids, more } => (ids, more),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (page1, more1) = ask(None);
+        assert_eq!((page1.len(), more1), (4, true));
+        // Between pages the owner withdraws the first object and publishes
+        // the rest: the cursor is an id, so page two continues from there.
+        let removed = page1[0].clone();
+        let rest: Vec<Object> = objects
+            .iter()
+            .filter(|o| *o.id() != removed)
+            .cloned()
+            .collect();
+        node.replace_published(&did, rest, 600_000).unwrap();
+        let mut seen: Vec<ObjectId> = page1.clone();
+        let mut after = page1.last().cloned();
+        loop {
+            let (ids, more) = ask(after.clone());
+            seen.extend(ids.clone());
+            after = ids.last().cloned();
+            if !more {
+                break;
+            }
+        }
+        let mut uniq: Vec<&str> = seen.iter().map(ObjectId::as_str).collect();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), seen.len(), "no id repeated");
+        for o in &objects {
+            assert!(
+                seen.iter().any(|s| s == o.id()),
+                "an id that stayed published was skipped"
+            );
+        }
     }
 
     #[test]

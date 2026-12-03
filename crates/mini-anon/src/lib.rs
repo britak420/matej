@@ -81,7 +81,10 @@ pub use locator::{
     MAX_BUNDLE_BYTES,
 };
 pub use name::{MininetLink, PersonaLabel, Petnames};
-pub use node::{serve_public, serve_public_with_deadline, AnonNode, PublicHost, MAX_STORED_KELS};
+pub use node::{
+    serve_public, serve_public_with_deadline, AnonNode, PublicHost, MAX_PUBLIC_WORKERS,
+    MAX_STORED_KELS,
+};
 pub use onion::OnionV3Endpoint;
 pub use persona::{
     Persona, PersonaSecrets, RetirementManifest, MAX_MANIFEST_BYTES, MAX_MANIFEST_OBJECTS,
@@ -93,7 +96,9 @@ pub use profile::{
     RouteGrant,
 };
 pub use proto::{serve, PublicReadRequest, PublicReadResponse, Refusal};
-pub use service::{exchange, fetch_verified, list_approved, serve_connection, serve_one};
+pub use service::{
+    exchange, fetch_verified, list_approved, serve_connection, serve_one, PublicStream,
+};
 pub use tor::{
     render_torrc, HiddenServicePorts, TorConfig, TorProcess, TorProvider, MAX_CONNECT_TIMEOUT,
 };

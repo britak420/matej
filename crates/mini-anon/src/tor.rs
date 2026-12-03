@@ -925,9 +925,12 @@ mod tests {
             serve_handshake(&mut s);
             let mut b = TcpBearer::from_stream(s).unwrap();
             let _ = b.recv().unwrap();
-            let reply = crate::proto::PublicReadResponse::Approved(vec![id; 5])
-                .to_bytes()
-                .unwrap();
+            let reply = crate::proto::PublicReadResponse::Approved {
+                ids: vec![id; 5],
+                more: false,
+            }
+            .to_bytes()
+            .unwrap();
             b.send(&reply).unwrap();
         });
         let session = TorProvider::new(addr)

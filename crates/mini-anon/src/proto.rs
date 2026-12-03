@@ -33,10 +33,13 @@ pub const RESPONSE_FRAMING_ALLOWANCE: usize = 4 * 1024;
 /// What a reader may ask.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicReadRequest {
-    /// List the approved object ids for a persona.
+    /// List the approved object ids for a persona, one page at a time, in
+    /// ascending id order. `after` is the last id of the previous page.
     ListApproved {
         /// The persona being read.
         persona: Did,
+        /// Resume strictly after this id (`None` for the first page).
+        after: Option<ObjectId>,
     },
     /// Fetch specific approved objects.
     FetchObjects {
@@ -61,8 +64,14 @@ pub enum Refusal {
 /// A service reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PublicReadResponse {
-    /// Approved ids.
-    Approved(Vec<ObjectId>),
+    /// One page of approved ids, ascending. `more` says the listing continues
+    /// after the last id.
+    Approved {
+        /// The page.
+        ids: Vec<ObjectId>,
+        /// Whether further ids follow.
+        more: bool,
+    },
     /// Canonical object bytes.
     Objects(Vec<Vec<u8>>),
     /// Refused.
@@ -75,9 +84,16 @@ impl PublicReadRequest {
         let mut w = Writer::new();
         w.u8(PUBLIC_READ_VERSION);
         match self {
-            Self::ListApproved { persona } => {
+            Self::ListApproved { persona, after } => {
                 w.u8(1);
                 w.string(persona.as_str())?;
+                match after {
+                    None => w.u8(0),
+                    Some(id) => {
+                        w.u8(1);
+                        w.string(id.as_str())?;
+                    }
+                }
             }
             Self::FetchObjects { persona, ids } => {
                 w.u8(2);
@@ -103,7 +119,16 @@ impl PublicReadRequest {
         let tag = r.u8()?;
         let persona = Did::parse(r.string(MAX_ID_LEN)?).map_err(|_| AnonError::Malformed)?;
         let req = match tag {
-            1 => Self::ListApproved { persona },
+            1 => {
+                let after = match r.u8()? {
+                    0 => None,
+                    1 => Some(
+                        ObjectId::parse(r.string(MAX_ID_LEN)?).map_err(|_| AnonError::Malformed)?,
+                    ),
+                    _ => return Err(AnonError::Malformed),
+                };
+                Self::ListApproved { persona, after }
+            }
             2 => {
                 let n = r.u16()? as usize;
                 if n > MAX_REQUEST_IDS {
@@ -136,12 +161,13 @@ impl PublicReadResponse {
         let mut w = Writer::new();
         w.u8(PUBLIC_READ_VERSION);
         match self {
-            Self::Approved(ids) => {
+            Self::Approved { ids, more } => {
                 w.u8(1);
                 w.u32(ids.len() as u32);
                 for id in ids {
                     w.string(id.as_str())?;
                 }
+                w.u8(u8::from(*more));
             }
             Self::Objects(objs) => {
                 w.u8(2);
@@ -186,7 +212,12 @@ impl PublicReadResponse {
                         ObjectId::parse(r.string(MAX_ID_LEN)?).map_err(|_| AnonError::Malformed)?,
                     );
                 }
-                Self::Approved(ids)
+                let more = match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(AnonError::Malformed),
+                };
+                Self::Approved { ids, more }
             }
             2 => {
                 let n = r.u32()? as usize;
@@ -238,7 +269,7 @@ fn answer(
     now_ms: u64,
 ) -> PublicReadResponse {
     let persona = match &req {
-        PublicReadRequest::ListApproved { persona }
+        PublicReadRequest::ListApproved { persona, .. }
         | PublicReadRequest::FetchObjects { persona, .. } => persona,
     };
     if persona != view.persona() {
@@ -248,13 +279,19 @@ fn answer(
         return PublicReadResponse::Refused(Refusal::Unavailable);
     }
     match req {
-        PublicReadRequest::ListApproved { .. } => {
-            // A listing is the first page of the sorted approved ids, never
-            // more than the server's own object limit. Pagination is not
-            // built; a larger view is read by fetching known ids.
-            let mut ids = view.ids();
-            ids.truncate(budget.max_objects);
-            PublicReadResponse::Approved(ids)
+        PublicReadRequest::ListApproved { after, .. } => {
+            // A page of the ascending approved ids strictly after the cursor,
+            // never more than the server's own object limit. The cursor is an
+            // id, not an offset, so a publication that changes between pages
+            // cannot make a reader skip or repeat an id that is still there.
+            let ids: Vec<ObjectId> = view
+                .ids()
+                .into_iter()
+                .filter(|id| after.as_ref().is_none_or(|a| id.as_str() > a.as_str()))
+                .collect();
+            let more = ids.len() > budget.max_objects;
+            let ids = ids.into_iter().take(budget.max_objects).collect();
+            PublicReadResponse::Approved { ids, more }
         }
         PublicReadRequest::FetchObjects { ids, .. } => {
             match serve_objects(view, &ids, budget, now_ms) {
@@ -309,6 +346,7 @@ mod tests {
             &view,
             &PublicReadRequest::ListApproved {
                 persona: root.did(),
+                after: None,
             }
             .to_bytes()
             .unwrap(),
@@ -317,7 +355,10 @@ mod tests {
         );
         assert_eq!(
             PublicReadResponse::from_bytes(&list).unwrap(),
-            PublicReadResponse::Approved(vec![o.id().clone()])
+            PublicReadResponse::Approved {
+                ids: vec![o.id().clone()],
+                more: false
+            }
         );
         let req = PublicReadRequest::FetchObjects {
             persona: root.did(),
@@ -342,9 +383,12 @@ mod tests {
             .did();
         let wrong = serve(
             &view,
-            &PublicReadRequest::ListApproved { persona: other }
-                .to_bytes()
-                .unwrap(),
+            &PublicReadRequest::ListApproved {
+                persona: other,
+                after: None,
+            }
+            .to_bytes()
+            .unwrap(),
             ReadBudget::default(),
             1,
         );
@@ -386,6 +430,7 @@ mod tests {
         let (root, _, o, _) = setup();
         let mut b = PublicReadRequest::ListApproved {
             persona: root.did(),
+            after: None,
         }
         .to_bytes()
         .unwrap();
