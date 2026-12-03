@@ -81,11 +81,11 @@ pub use export::{
     PublicExportView, ReadBudget, VerifiedPublicBatch,
 };
 pub use inbox::{InboxStats, VerifiedInbox, MAX_INBOX_FILES};
-pub use maintenance::{refresh_approved, renew_locator, RENEW_INTERVAL};
 pub use locator::{
     LocatorBundle, LocatorPins, ServiceLocatorV1, ServiceRole, VerifiedServiceLocator,
     MAX_BUNDLE_BYTES,
 };
+pub use maintenance::{refresh_approved, renew_locator, RENEW_INTERVAL};
 pub use mini_objects::ObjectId;
 pub use name::{MininetLink, PersonaLabel, Petnames};
 pub use node::{

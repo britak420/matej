@@ -116,12 +116,18 @@ mod tests {
         let store = PublicationStore::open(&d.join("published")).unwrap();
         store.approve(&post).unwrap();
         let node = AnonNode::new(NET, d.join("node"), NoNetwork, clock).unwrap();
-        assert_eq!(refresh_approved(&node, &store, &signer.persona(), 1000).unwrap(), 1);
+        assert_eq!(
+            refresh_approved(&node, &store, &signer.persona(), 1000).unwrap(),
+            1
+        );
         assert_eq!(store.approved_ids().unwrap(), vec![post.id().clone()]);
         // The helper reloads approvals every time rather than keeping a
         // stale copy of the object in a long-lived renewal worker.
         store.withdraw(post.id()).unwrap();
-        assert_eq!(refresh_approved(&node, &store, &signer.persona(), 1000).unwrap(), 0);
+        assert_eq!(
+            refresh_approved(&node, &store, &signer.persona(), 1000).unwrap(),
+            0
+        );
         assert!(store.approved_ids().unwrap().is_empty());
         drop(node);
         std::fs::remove_dir_all(d).unwrap();

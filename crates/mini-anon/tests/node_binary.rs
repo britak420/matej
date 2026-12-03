@@ -730,7 +730,10 @@ fn a_verified_inbox_imports_a_new_contact_without_restarting_the_node() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(imported, "the running node did not accept the signed locator");
+    assert!(
+        imported,
+        "the running node did not accept the signed locator"
+    );
     assert!((session.command)("op=stop").contains("\"stopped\":true"));
     assert!(wait_exit(&mut child).success());
     drop(signer);

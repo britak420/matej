@@ -33,11 +33,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mini_anon::adapter::{serve_loopback, Adapter};
-use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicPostRequest};
 use mini_anon::maintenance::{refresh_approved, renew_locator, RENEW_INTERVAL};
+use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicPostRequest};
 use mini_anon::publication::PublicationStore;
-use mini_anon::VerifiedInbox;
 use mini_anon::RetirementBundle;
+use mini_anon::VerifiedInbox;
 use mini_anon::{
     serve_public, AnonNode, HiddenServicePorts, LocatorBundle, MininetLink, NetworkProfile,
     OnionV3Endpoint, PersonaLabel, ReadBudget, TorConfig, TorProcess, TorProvider,
@@ -464,12 +464,21 @@ fn run(args: Args) -> Result<(), String> {
                 failure.clone(),
                 store.clone(),
             );
-            let (network_id, locator_path, endpoint) =
-                (args.network_id, args.write_locator.clone(), renewal_endpoint);
+            let (network_id, locator_path, endpoint) = (
+                args.network_id,
+                args.write_locator.clone(),
+                renewal_endpoint,
+            );
             cleanup.threads.push(std::thread::spawn(move || {
-                let mut next_renewal = std::time::Instant::now() + RENEW_INTERVAL;
+                // Expiry is wall-clock time, so renewal is judged on the wall
+                // clock too: a monotonic timer does not advance while the
+                // machine sleeps, which would let a view and locator expire
+                // unrenewed. A clock that moves backwards renews at once.
+                let interval_ms = RENEW_INTERVAL.as_millis() as u64;
+                let mut renewed_at = now_ms();
                 while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
-                    if std::time::Instant::now() >= next_renewal {
+                    let now = now_ms();
+                    if now < renewed_at || now - renewed_at >= interval_ms {
                         let outcome = (|| {
                             refresh_approved(&node, &store, &persona, PUBLISH_TTL_MS)?;
                             if let (Some(authority), Some(path), Some(endpoint)) =
@@ -493,7 +502,7 @@ fn run(args: Args) -> Result<(), String> {
                             node.stop_all();
                             return;
                         }
-                        next_renewal = std::time::Instant::now() + RENEW_INTERVAL;
+                        renewed_at = now_ms();
                     }
                     std::thread::sleep(Duration::from_millis(250));
                 }
@@ -505,18 +514,14 @@ fn run(args: Args) -> Result<(), String> {
     // mode. A damaged directory is a fatal operator/configuration failure;
     // individual malformed or stale records are rejected, not accepted.
     if let Some(mut watcher) = inbox.take() {
-        let (node, shutdown, failure) =
-            (node.clone(), cleanup.shutdown.clone(), failure.clone());
+        let (node, shutdown, failure) = (node.clone(), cleanup.shutdown.clone(), failure.clone());
         cleanup.threads.push(std::thread::spawn(move || {
             let mut last_rejected = 0usize;
             while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
                 match watcher.sync(&node) {
                     Ok(counts) => {
                         if counts.rejected != last_rejected && counts.rejected > 0 {
-                            eprintln!(
-                                "mini-anon-node: {} inbox records rejected",
-                                counts.rejected
-                            );
+                            eprintln!("mini-anon-node: {} inbox records rejected", counts.rejected);
                         }
                         last_rejected = counts.rejected;
                     }
