@@ -129,9 +129,12 @@ jobs:
       - name: The committed metadata verifies the whole dependency graph
         run: |
           test -s app/android/gradle/verification-metadata.xml
-          gradle -p app/android --no-configuration-cache --dependency-verification strict \
+          # --info so a failure names its real cause (for example a checksum
+          # mismatch or an HTTP error) instead of only "plugin not found".
+          gradle -p app/android --no-configuration-cache --dependency-verification strict --info \
             -I "$GITHUB_WORKSPACE/app/android/scripts/resolve-all-dependencies.init.gradle" \
-            resolveAllDependencies
+            resolveAllDependencies 2>&1 | tee /tmp/strict.log
+          test "${PIPESTATUS[0]}" -eq 0
 
       - name: A flipped checksum must fail the build
         run: |
