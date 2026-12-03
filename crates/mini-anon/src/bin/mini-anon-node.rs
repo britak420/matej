@@ -141,40 +141,65 @@ fn bind_avoiding(port: u16, avoid: u16) -> Result<TcpListener, String> {
     Err("could not find a free port distinct from the SOCKS port".into())
 }
 
+/// One owner for everything that must be torn down: on *every* exit path,
+/// normal or error, Tor is stopped first (so nothing keeps the network open
+/// while workers wind down), then the workers are told to stop and joined.
+#[derive(Default)]
+struct Cleanup {
+    tor: Option<Arc<Mutex<TorProcess>>>,
+    shutdown: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if let Some(tor) = self.tor.take() {
+            if let Ok(mut p) = tor.lock() {
+                p.stop();
+            }
+        }
+        self.shutdown.store(true, Ordering::SeqCst);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
 fn run(args: Args) -> Result<(), String> {
     // The provider only remembers a loopback address; nothing is dialed or
     // started until the broker grants a read, and offline it never does.
     let socks = SocketAddr::from((Ipv4Addr::LOCALHOST, args.socks_port));
     let provider = TorProvider::new(socks).map_err(|e| e.to_string())?;
 
-    let mut node = AnonNode::new(
-        args.network_id,
-        args.state_dir.join("node"),
-        provider,
-        now_ms,
-    )
-    .map_err(|e| e.to_string())?;
+    let node = Arc::new(
+        AnonNode::new(
+            args.network_id,
+            args.state_dir.join("node"),
+            provider,
+            now_ms,
+        )
+        .map_err(|e| e.to_string())?,
+    );
     for path in &args.contacts {
         let bytes = read_bundle(path)?;
         let bundle = LocatorBundle::from_bytes(&bytes).map_err(|e| e.to_string())?;
         node.add_contact(&bundle)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    let (view, policy) = (node.view_slot(), node.policy());
     let ui = bind_avoiding(args.ui_port, args.socks_port)?;
+    let ui_port = ui.local_addr().map_err(|e| e.to_string())?.port();
 
     // Only an explicit opt-in starts Tor, the hidden service and the public
     // listener. An offline node performs no network activity at all.
-    let mut tor: Option<Arc<Mutex<TorProcess>>> = None;
-    let shutdown = Arc::new(AtomicBool::new(false));
+    let mut cleanup = Cleanup::default();
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let mut threads = Vec::new();
     if args.enable_anonymous {
         // Bind the public listener first so a requested port of 0 resolves to
-        // the real port Tor must forward to.
+        // the real port Tor must forward to, and so it is listening before
+        // the onion service can be published.
         let service = bind_avoiding(args.service_port, args.socks_port)?;
         let service_port = service.local_addr().map_err(|e| e.to_string())?.port();
-        let mut process = TorProcess::spawn(&TorConfig {
+        let process = TorProcess::spawn(&TorConfig {
             tor_binary: args.tor_bin.clone(),
             tor_binary_blake3: args.tor_blake3,
             data_dir: args.state_dir.join("tor"),
@@ -185,45 +210,48 @@ fn run(args: Args) -> Result<(), String> {
             }),
         })
         .map_err(|e| format!("could not start tor: {e}"))?;
+        // Owned by the cleanup guard from this moment: any later failure
+        // stops it.
+        let process = Arc::new(Mutex::new(process));
+        cleanup.tor = Some(process.clone());
         process
+            .lock()
+            .map_err(|_| "tor handle poisoned".to_string())?
             .wait_ready(args.ready_timeout)
             .map_err(|e| format!("tor is not usable: {e}"))?;
-        let process = Arc::new(Mutex::new(process));
         node.set_profile(NetworkProfile::AnonymousOnly);
 
         println!("service: {service_port}");
         {
-            let (view, policy, flag, failure) =
-                (view, policy.clone(), shutdown.clone(), failure.clone());
-            threads.push(std::thread::spawn(move || {
+            let (host, flag, failure, node) = (
+                node.public_host(),
+                cleanup.shutdown.clone(),
+                failure.clone(),
+                node.clone(),
+            );
+            cleanup.threads.push(std::thread::spawn(move || {
                 // If the public service dies the onion service can no longer
                 // answer, so the whole node stops instead of reporting a
                 // profile it no longer has.
-                if let Err(e) = serve_public(
-                    &service,
-                    &view,
-                    &policy,
-                    ReadBudget::default(),
-                    now_ms,
-                    &flag,
-                ) {
+                if let Err(e) = serve_public(&service, &host, ReadBudget::default(), now_ms, &flag)
+                {
                     if let Ok(mut f) = failure.lock() {
                         f.get_or_insert(format!("the public service failed: {e}"));
                     }
-                    policy.stop();
+                    node.stop_all();
                 }
             }));
         }
         // If Tor dies later the node stops rather than reporting a working
         // anonymous profile it no longer has.
         {
-            let (process, policy, flag, failure) = (
-                process.clone(),
-                policy.clone(),
-                shutdown.clone(),
+            let (process, flag, failure, node) = (
+                process,
+                cleanup.shutdown.clone(),
                 failure.clone(),
+                node.clone(),
             );
-            threads.push(std::thread::spawn(move || {
+            cleanup.threads.push(std::thread::spawn(move || {
                 while !flag.load(Ordering::SeqCst) {
                     let alive = process.lock().map(|mut p| p.is_running()).unwrap_or(false);
                     if !alive {
@@ -231,32 +259,23 @@ fn run(args: Args) -> Result<(), String> {
                         if let Ok(mut f) = failure.lock() {
                             f.get_or_insert("tor exited while the node was running".to_string());
                         }
-                        policy.stop();
+                        node.stop_all();
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(250));
                 }
             }));
         }
-        tor = Some(process);
     }
 
-    let ui_port = ui.local_addr().map_err(|e| e.to_string())?.port();
-    let mut adapter = Adapter::new(node, ui_port).map_err(|e| e.to_string())?;
+    let adapter = Arc::new(Adapter::from_arc(node.clone(), ui_port).map_err(|e| e.to_string())?);
     let launch = adapter.launch_url(now_ms()).map_err(|e| e.to_string())?;
     println!("launch: {launch}");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
 
-    let result = serve_loopback(&ui, &mut adapter, now_ms, || policy.is_stopped());
-    shutdown.store(true, Ordering::SeqCst);
-    for t in threads {
-        let _ = t.join();
-    }
-    if let Some(process) = tor {
-        if let Ok(mut p) = process.lock() {
-            p.stop(); // kills the supervised tor process
-        }
-    }
+    let result = serve_loopback(&ui, &adapter, now_ms, || node.is_stopped());
+    // Tear everything down (Tor first) before reporting.
+    drop(cleanup);
     if let Some(reason) = failure.lock().ok().and_then(|f| f.clone()) {
         return Err(reason);
     }

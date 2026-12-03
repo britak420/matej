@@ -80,12 +80,13 @@ pub use locator::{
     MAX_BUNDLE_BYTES,
 };
 pub use name::{MininetLink, PersonaLabel, Petnames};
-pub use node::{serve_public, serve_public_with_deadline, AnonNode, ViewSlot};
+pub use node::{serve_public, serve_public_with_deadline, AnonNode, PublicHost, MAX_STORED_KELS};
 pub use onion::OnionV3Endpoint;
 pub use persona::{Persona, PersonaSecrets};
 pub use profile::{
-    AnonymousConnector, AnonymousReadSession, IsolationContext, LocalGrantId, NetworkBroker,
-    NetworkProfile, OperationBudget, ProfileRequirement, Purpose, QueuedIntent, RouteGrant,
+    AnonymousConnector, AnonymousReadSession, HostingGate, IsolationContext, LocalGrantId,
+    NetworkBroker, NetworkProfile, OperationBudget, ProfileRequirement, Purpose, QueuedIntent,
+    RouteGrant,
 };
 pub use proto::{serve, PublicReadRequest, PublicReadResponse, Refusal};
 pub use service::{exchange, fetch_verified, list_approved, serve_connection, serve_one};

@@ -23,7 +23,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use did_mini::Did;
-use mini_bearer::{Bearer, TcpBearer};
 
 use crate::locator::{ServiceRole, VerifiedServiceLocator};
 use crate::onion::OnionV3Endpoint;
@@ -175,8 +174,16 @@ pub(crate) struct LiveGrant {
 }
 
 impl LiveGrant {
+    /// Whether policy (stop, profile, generation) has withdrawn this grant,
+    /// ignoring the clock. Cheap; polled by deadline guards.
+    pub(crate) fn withdrawn(&self) -> bool {
+        self.shared.stopped.load(Ordering::SeqCst)
+            || !self.shared.anonymous.load(Ordering::SeqCst)
+            || self.shared.generation.load(Ordering::SeqCst) != self.generation
+    }
+
     /// Time left, or why the session may no longer be used.
-    fn remaining(&self) -> Result<Duration> {
+    pub(crate) fn remaining(&self) -> Result<Duration> {
         if self.shared.stopped.load(Ordering::SeqCst) {
             return Err(AnonError::Stopped);
         }
@@ -240,8 +247,25 @@ impl RouteGrant {
 /// The only place a profile decision is made.
 #[derive(Debug)]
 pub struct NetworkBroker {
-    profile: NetworkProfile,
+    profile: std::sync::Mutex<NetworkProfile>,
     shared: Arc<SharedPolicy>,
+}
+
+/// Whether hosting (serving anonymous readers) is currently allowed by the
+/// owner's network profile. Cheap to clone and check from any thread; it flips
+/// the moment the profile leaves `AnonymousOnly` or the node is stopped, so a
+/// running service can close its sockets instead of waiting for its own
+/// deadline.
+#[derive(Debug, Clone)]
+pub struct HostingGate {
+    shared: Arc<SharedPolicy>,
+}
+
+impl HostingGate {
+    /// Whether serving is allowed right now.
+    pub fn allowed(&self) -> bool {
+        self.shared.anonymous.load(Ordering::SeqCst) && !self.shared.stopped.load(Ordering::SeqCst)
+    }
 }
 
 impl NetworkBroker {
@@ -251,7 +275,10 @@ impl NetworkBroker {
         shared
             .anonymous
             .store(profile == NetworkProfile::AnonymousOnly, Ordering::SeqCst);
-        Self { profile, shared }
+        Self {
+            profile: std::sync::Mutex::new(profile),
+            shared,
+        }
     }
 
     /// A new install: offline until the owner enables networking.
@@ -261,7 +288,14 @@ impl NetworkBroker {
 
     /// Current profile.
     pub fn profile(&self) -> NetworkProfile {
-        self.profile
+        *self.profile.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// The gate hosting code checks (and watches) so that going Offline or
+    /// stopping the node also ends serving, not only outbound reads.
+    pub fn hosting_gate(&self) -> HostingGate {
+        HostingGate {
+            shared: self.shared.clone(),
+        }
     }
     /// Policy generation; changes whenever the profile or stop state changes.
     pub fn generation(&self) -> u64 {
@@ -274,8 +308,8 @@ impl NetworkBroker {
 
     /// Change the profile. Invalidates every grant and open session minted
     /// before.
-    pub fn set_profile(&mut self, profile: NetworkProfile) {
-        self.profile = profile;
+    pub fn set_profile(&self, profile: NetworkProfile) {
+        *self.profile.lock().unwrap_or_else(|p| p.into_inner()) = profile;
         self.shared
             .anonymous
             .store(profile == NetworkProfile::AnonymousOnly, Ordering::SeqCst);
@@ -284,14 +318,14 @@ impl NetworkBroker {
 
     /// Global stop: preempts serving, retries, discovery and reads, including
     /// sessions already open.
-    pub fn stop(&mut self) {
+    pub fn stop(&self) {
         self.shared.stopped.store(true, Ordering::SeqCst);
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Lift a global stop. The profile is unchanged (a stop never alters what
     /// the owner chose; it only suspends it).
-    pub fn resume(&mut self) {
+    pub fn resume(&self) {
         self.shared.stopped.store(false, Ordering::SeqCst);
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
     }
@@ -309,7 +343,7 @@ impl NetworkBroker {
         if self.is_stopped() {
             return Err(AnonError::Stopped);
         }
-        if self.profile != NetworkProfile::AnonymousOnly {
+        if self.profile() != NetworkProfile::AnonymousOnly {
             return Err(AnonError::ProfileDenied);
         }
         if now_ms > locator.expires_at_ms() {
@@ -355,8 +389,13 @@ impl NetworkBroker {
         if self.is_stopped() {
             return Err(AnonError::Stopped);
         }
-        if self.profile != NetworkProfile::AnonymousOnly {
+        if self.profile() != NetworkProfile::AnonymousOnly {
             return Err(AnonError::ProfileDenied);
+        }
+        // A grant is only good at the broker that issued it: same shared
+        // policy state, not merely an equal-looking profile and generation.
+        if !Arc::ptr_eq(&grant.shared, &self.shared) {
+            return Err(AnonError::GrantInvalid);
         }
         if grant.generation != self.generation() {
             return Err(AnonError::GrantInvalid);
@@ -472,40 +511,28 @@ impl QueuedIntent {
     }
 }
 
-/// A stream the provider actually established to the expected onion service,
-/// with the grant that authorised it still attached.
-///
-/// Its constructor is crate-private: a caller cannot turn a raw `TcpStream`, or
-/// a claimed relay tier, into one. The raw stream is never handed out; every
-/// exchange goes through [`Self::request`], which re-checks stop, profile,
-/// policy generation and the operation deadline before and after, bounds the
-/// blocking read by the time left, and enforces the grant's byte and object
-/// limits.
-#[derive(Debug)]
-pub struct AnonymousReadSession {
-    stream: TcpStream,
-    bearer: TcpBearer,
-    endpoint: OnionV3Endpoint,
-    isolation: IsolationContext,
-    live: LiveGrant,
-    received: u64,
-}
-
-/// Shuts a socket down at an absolute deadline unless dropped first. Per-read
-/// timeouts alone let a peer that trickles one byte just before each timeout
-/// hold a blocking read indefinitely; this bounds the whole exchange.
+/// Shuts a socket down at an absolute deadline, or as soon as `cancelled`
+/// reports true (a stop, a profile change, revocation), unless dropped first.
+/// Per-read timeouts alone let a peer that trickles a byte just before each
+/// timeout hold a blocking read indefinitely, and nothing else could interrupt
+/// a read in progress when the owner presses Stop; this bounds the whole
+/// exchange and makes cancellation prompt (within ~25 ms).
 pub(crate) struct DeadlineGuard {
     done: Arc<AtomicBool>,
 }
 
 impl DeadlineGuard {
-    pub(crate) fn start(stream: TcpStream, limit: Duration) -> Self {
+    pub(crate) fn start(
+        stream: TcpStream,
+        limit: Duration,
+        cancelled: impl Fn() -> bool + Send + 'static,
+    ) -> Self {
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         std::thread::spawn(move || {
             let deadline = Instant::now() + limit;
             while !flag.load(Ordering::SeqCst) {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || cancelled() {
                     let _ = stream.shutdown(std::net::Shutdown::Both);
                     return;
                 }
@@ -525,6 +552,29 @@ impl Drop for DeadlineGuard {
 /// Slack above the byte budget for response framing.
 const RESPONSE_SLACK: u64 = 4 * 1024;
 
+/// A stream the provider actually established to the expected onion service,
+/// with the grant that authorised it still attached.
+///
+/// Its constructor is crate-private: a caller cannot turn a raw `TcpStream`, or
+/// a claimed relay tier, into one. The raw stream is never handed out; every
+/// exchange goes through [`Self::request`], which re-checks stop, profile,
+/// policy generation and the operation deadline before and after, closes the
+/// socket promptly if any of them changes mid-read, reads the response frame
+/// header first and refuses a frame that would exceed what the grant still
+/// allows *before* reading its body, and refuses all I/O once the allowance is
+/// spent or the framing is in doubt.
+#[derive(Debug)]
+pub struct AnonymousReadSession {
+    stream: TcpStream,
+    endpoint: OnionV3Endpoint,
+    isolation: IsolationContext,
+    live: LiveGrant,
+    received: u64,
+    /// Set after any error: a half-read or refused frame leaves the stream in
+    /// an unknown framing state, so the session is finished.
+    poisoned: bool,
+}
+
 impl AnonymousReadSession {
     #[allow(dead_code)]
     pub(crate) fn mint(
@@ -533,15 +583,13 @@ impl AnonymousReadSession {
         isolation: IsolationContext,
         live: LiveGrant,
     ) -> Result<Self> {
-        let bearer = TcpBearer::from_stream(stream.try_clone()?)
-            .map_err(|e| AnonError::Io(e.to_string()))?;
         Ok(Self {
             stream,
-            bearer,
             endpoint,
             isolation,
             live,
             received: 0,
+            poisoned: false,
         })
     }
 
@@ -565,24 +613,66 @@ impl AnonymousReadSession {
         self.live.max_bytes
     }
 
+    fn allowance(&self) -> u64 {
+        self.live
+            .max_bytes
+            .saturating_add(RESPONSE_SLACK)
+            .saturating_sub(self.received)
+    }
+
     /// Send one request frame and read one response frame, under the grant.
     pub fn request(&mut self, request: &[u8]) -> Result<Vec<u8>> {
-        let remaining = self.live.remaining()?;
-        self.stream.set_read_timeout(Some(remaining))?;
-        self.stream.set_write_timeout(Some(remaining))?;
-        // The absolute deadline: a peer that trickles bytes cannot outlast it.
-        let guard = DeadlineGuard::start(self.stream.try_clone()?, remaining);
-        let outcome = self.bearer.send(request).and_then(|()| self.bearer.recv());
-        drop(guard);
-        // A stop or profile change during the exchange wins over its result,
-        // and a timeout is reported as the expiry it is.
-        self.live.remaining()?;
-        let response = outcome.map_err(|e| AnonError::Io(e.to_string()))?;
-        self.received = self.received.saturating_add(response.len() as u64);
-        if self.received > self.live.max_bytes.saturating_add(RESPONSE_SLACK) {
-            return Err(AnonError::Budget);
+        use std::io::{Read, Write};
+        if self.poisoned {
+            return Err(AnonError::Protocol);
         }
-        Ok(response)
+        let result = (|| {
+            // No further I/O once the allowance is spent.
+            if self.allowance() == 0 {
+                return Err(AnonError::Budget);
+            }
+            let remaining = self.live.remaining()?;
+            self.stream.set_read_timeout(Some(remaining))?;
+            self.stream.set_write_timeout(Some(remaining))?;
+            let live = self.live.clone();
+            let guard = DeadlineGuard::start(self.stream.try_clone()?, remaining, move || {
+                live.withdrawn()
+            });
+            let frame =
+                mini_bearer::encode_frame(request).map_err(|e| AnonError::Io(e.to_string()))?;
+            let outcome: std::io::Result<Vec<u8>> = (|| {
+                self.stream.write_all(&frame)?;
+                let mut header = [0u8; 4];
+                self.stream.read_exact(&mut header)?;
+                let len = u32::from_be_bytes(header) as u64;
+                // The declared length is checked against what is still
+                // allowed before a single byte of the body is read.
+                if len > self.allowance() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "frame exceeds the granted allowance",
+                    ));
+                }
+                let mut body = vec![0u8; len as usize];
+                self.stream.read_exact(&mut body)?;
+                Ok(body)
+            })();
+            drop(guard);
+            // A stop, profile change or expiry wins over whatever the I/O said.
+            self.live.remaining()?;
+            match outcome {
+                Ok(body) => {
+                    self.received = self.received.saturating_add(body.len() as u64 + 4);
+                    Ok(body)
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(AnonError::Budget),
+                Err(e) => Err(AnonError::Io(e.to_string())),
+            }
+        })();
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result
     }
 }
 
@@ -688,7 +778,7 @@ mod tests {
 
     #[test]
     fn a_profile_change_or_stop_invalidates_grants_minted_before() {
-        let mut b = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let b = NetworkBroker::new(NetworkProfile::AnonymousOnly);
         let g = ask(&b, &verified(ServiceRole::PublicRead), Purpose::PublicRead).unwrap();
         b.stop();
         assert_eq!(b.revalidate(&g, NOW).unwrap_err(), AnonError::Stopped);
@@ -708,7 +798,7 @@ mod tests {
 
     #[test]
     fn stop_blocks_minting_and_a_grant_expires_at_its_deadline() {
-        let mut b = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let b = NetworkBroker::new(NetworkProfile::AnonymousOnly);
         let g = ask(&b, &verified(ServiceRole::PublicRead), Purpose::PublicRead).unwrap();
         assert_eq!(
             b.revalidate(&g, NOW + 30_001).unwrap_err(),
@@ -790,7 +880,7 @@ mod tests {
         let grant = LocalGrantId::fresh().unwrap();
         let anon = QueuedIntent::anonymous(persona.clone());
         let local = QueuedIntent::local_contact(persona.clone(), grant);
-        let mut b = NetworkBroker::offline();
+        let b = NetworkBroker::offline();
         // Offline: both wait.
         assert!(anon.revalidate(&b).is_err() && local.revalidate(&b).is_err());
         // Anonymous profile: only the anonymous intent runs.

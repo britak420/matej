@@ -84,6 +84,10 @@ pub fn render_torrc(config: &TorConfig) -> Result<String> {
         config.socks_port
     ));
     t.push_str("SafeSocks 1\n");
+    // Explicitly foreground and without a control listener, whatever an
+    // ambient defaults file might say.
+    t.push_str("RunAsDaemon 0\n");
+    t.push_str("ControlPort 0\n");
     t.push_str(&format!("Log notice file \"{dir}/tor.log\"\n"));
     if let Some(hs) = config.hidden_service {
         if hs.virtual_port == 0 || hs.local_port == 0 {
@@ -145,10 +149,17 @@ impl TorProcess {
         private_dir(&config.data_dir.join("data"))?;
         let torrc_path = config.data_dir.join("torrc");
         fs::write(&torrc_path, torrc)?;
+        // An owned, empty defaults file: Tor otherwise also loads a
+        // compiled-in torrc-defaults, whose options (a daemon mode, an extra
+        // listener) would silently become part of the effective configuration.
+        let defaults_path = config.data_dir.join("torrc-defaults");
+        fs::write(&defaults_path, "")?;
         // No shell, no inherited environment, no stdio: fixed arguments only.
         let child = Command::new(binary)
             .arg("-f")
             .arg(&torrc_path)
+            .arg("--defaults-torrc")
+            .arg(&defaults_path)
             .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -254,14 +265,24 @@ impl AnonymousConnector for TorProvider {
         if locator.locator().protocol_version != u16::from(crate::proto::PUBLIC_READ_VERSION) {
             return Err(AnonError::UnsupportedVersion);
         }
-        let remaining = grant.budget().deadline_ms.saturating_sub(now_ms);
-        let timeout = Duration::from_millis(remaining).min(MAX_CONNECT_TIMEOUT);
-        let stream = connect_via_socks(self.socks, grant.endpoint(), grant.isolation(), timeout)?;
+        // One deadline for the whole operation, fixed *before* dialing: the
+        // time spent negotiating with the proxy counts against it, and the
+        // session inherits what is left rather than a fresh window.
+        let live = grant.live(now_ms);
+        let timeout = live.remaining()?.min(MAX_CONNECT_TIMEOUT);
+        let watched = live.clone();
+        let stream = connect_via_socks(
+            self.socks,
+            grant.endpoint(),
+            grant.isolation(),
+            timeout,
+            move || watched.withdrawn(),
+        )?;
         AnonymousReadSession::mint(
             stream,
             grant.endpoint().clone(),
             grant.isolation().clone(),
-            grant.live(now_ms),
+            live,
         )
     }
 }
@@ -443,7 +464,7 @@ mod tests {
     #[test]
     fn stop_profile_change_or_a_foreign_grant_prevents_any_connection() {
         let f = fixture();
-        let mut broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
         let grant = broker
             .authorize_anonymous(
                 &f.locator,
@@ -543,13 +564,13 @@ mod tests {
         assert!(t.contains("SocksPort 127.0.0.1:9150 IsolateSOCKSAuth"));
         assert!(t.contains("ClientOnly 1") && t.contains("SafeSocks 1"));
         assert!(!t.contains("HiddenService"));
-        for banned in [
-            "ControlPort",
-            "Exec",
-            "ClientTransportPlugin",
-            "0.0.0.0",
-            "SocksPort 9150",
-        ] {
+        // The only control line is the one that disables the listener.
+        assert!(t
+            .lines()
+            .filter(|l| l.starts_with("ControlPort"))
+            .all(|l| l == "ControlPort 0"));
+        assert!(t.contains("RunAsDaemon 0"));
+        for banned in ["Exec", "ClientTransportPlugin", "0.0.0.0", "SocksPort 9150"] {
             assert!(!t.contains(banned), "{banned}");
         }
         let mut c = cfg(Path::new("/var/lib/mininet/tor"));
@@ -615,7 +636,12 @@ mod tests {
         let args = fs::read_to_string(&record).unwrap();
         assert_eq!(
             args.lines().collect::<Vec<_>>(),
-            vec!["-f", dir.join("state/torrc").to_str().unwrap()]
+            vec![
+                "-f",
+                dir.join("state/torrc").to_str().unwrap(),
+                "--defaults-torrc",
+                dir.join("state/torrc-defaults").to_str().unwrap(),
+            ]
         );
         let env = fs::read_to_string(dir.join("args.txt.env")).unwrap();
         assert!(
@@ -651,7 +677,7 @@ mod tests {
     #[test]
     fn an_open_session_stops_when_the_node_stops_or_the_profile_changes() {
         let f = fixture();
-        let mut broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
         let grant = broker
             .authorize_anonymous(
                 &f.locator,
@@ -674,6 +700,58 @@ mod tests {
             AnonError::Stopped
         );
         drop(server); // the fake proxy never saw a request; let it go
+    }
+
+    #[test]
+    fn a_declared_oversize_frame_is_refused_from_its_header_and_poisons_the_session() {
+        let f = fixture();
+        let broker = NetworkBroker::new(NetworkProfile::AnonymousOnly);
+        let grant = broker
+            .authorize_anonymous(
+                &f.locator,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                OperationBudget {
+                    max_bytes: 1024,
+                    ..budget()
+                },
+                NOW,
+            )
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            use std::io::Write;
+            let (mut s, _) = listener.accept().unwrap();
+            serve_handshake(&mut s);
+            let mut b = TcpBearer::from_stream(s.try_clone().unwrap()).unwrap();
+            let _ = mini_bearer::Bearer::recv(&mut b).unwrap();
+            // Declare 8 MiB, send nothing more, and hold the connection open:
+            // a reader that waited for the body would block here.
+            s.write_all(&(8u32 << 20).to_be_bytes()).unwrap();
+            thread::sleep(Duration::from_secs(4));
+        });
+        let mut session = TorProvider::new(addr)
+            .unwrap()
+            .connect_public(&broker, &grant, &f.locator, NOW)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let err = session.request(b"x").unwrap_err();
+        assert!(
+            matches!(err, AnonError::Budget | AnonError::LimitExceeded),
+            "{err:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "refused from the header, without waiting for the body"
+        );
+        // The stream is in an unknown position: the session refuses any more
+        // use rather than reading a desynchronised frame.
+        let again = std::time::Instant::now();
+        assert!(session.request(b"y").is_err());
+        assert!(again.elapsed() < Duration::from_millis(500));
+        drop(session);
+        server.join().unwrap();
     }
 
     #[test]
@@ -858,7 +936,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             list_approved(session, &f.locator).unwrap_err(),
-            AnonError::Budget
+            AnonError::LimitExceeded
         );
         server.join().unwrap();
     }

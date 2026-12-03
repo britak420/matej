@@ -29,11 +29,27 @@ pub fn serve_one<B: Bearer>(
     budget: ReadBudget,
     now_ms: u64,
 ) -> Result<()> {
+    serve_one_with(bearer, budget, &mut || Some((view.clone(), now_ms)))
+}
+
+/// Serve one request, deciding what to serve only *after* the request has
+/// been received. The view and the clock come from `current` at that moment,
+/// so a view withdrawn, replaced or expired while the connection sat idle is
+/// not served from an earlier snapshot. `None` means the service is no longer
+/// available and the reader is told so.
+pub fn serve_one_with<B: Bearer>(
+    bearer: &mut B,
+    budget: ReadBudget,
+    current: &mut dyn FnMut() -> Option<(PublicExportView, u64)>,
+) -> Result<()> {
     let request = bearer.recv().map_err(bearer_err)?;
     let mut reply = if request.len() > MAX_REQUEST_BYTES {
         PublicReadResponse::Refused(Refusal::BadRequest).to_bytes()?
     } else {
-        serve(view, &request, budget, now_ms)
+        match current() {
+            Some((view, now_ms)) => serve(&view, &request, budget, now_ms),
+            None => PublicReadResponse::Refused(Refusal::Unavailable).to_bytes()?,
+        }
     };
     // Never send a frame the protocol's own reader would refuse.
     if reply.len() > MAX_RESPONSE_BYTES {
@@ -53,8 +69,7 @@ pub fn serve_connection<B: Bearer>(
 ) -> Result<usize> {
     let mut served = 0;
     while served < max_requests {
-        let Some((view, now)) = view_now() else { break };
-        match serve_one(bearer, &view, budget, now) {
+        match serve_one_with(bearer, budget, &mut view_now) {
             Ok(()) => served += 1,
             Err(_) => break,
         }
@@ -84,7 +99,9 @@ fn session_exchange(
     if frame.len() > MAX_RESPONSE_BYTES {
         return Err(AnonError::LimitExceeded);
     }
-    PublicReadResponse::from_bytes(&frame)
+    // Decode with the grant's own object limit, so an oversized count is
+    // refused before any entry is parsed.
+    PublicReadResponse::from_bytes_bounded(&frame, session.max_objects() as usize)
 }
 
 /// Fetch objects over an established anonymous session and verify them. The

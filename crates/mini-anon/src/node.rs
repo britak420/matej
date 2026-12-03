@@ -6,18 +6,35 @@
 //! [`RouteGrant`](crate::RouteGrant) from the broker and an
 //! [`AnonymousConnector`]; contacts enter only as verified, rollback-pinned
 //! locators; what the public service can serve is whatever approved
-//! [`PublicExportView`] the owner has published, re-checked per object.
+//! [`PublicExportView`] the owner has published, re-checked per request.
 //!
 //! A new node is **offline**. Nothing here turns networking on by itself: the
 //! owner must set the profile. There is no command that changes the profile
 //! through the browser adapter (its command set is closed to `status`, `read`
 //! and `stop`).
 //!
+//! One lifecycle authority governs everything that touches the network: the
+//! broker's shared policy. Leaving `AnonymousOnly` or stopping the node
+//! refuses new outbound reads, cancels reads in flight, *and* ends hosting
+//! (the public service refuses new requests and closes its open sockets).
+//!
+//! Every method takes `&self` and the node's mutable state sits behind a mutex
+//! that is never held across network I/O, so Stop can always run while a read
+//! is blocked.
+//!
+//! Publication is a generation transition: [`AnonNode::publish`] accepts only
+//! a view built under the node's current policy generation, and
+//! [`AnonNode::unpublish`] bumps the generation, so a snapshot an open
+//! connection already holds stops being served immediately.
+//!
+//! Contact import is an evidence transaction: a validly signed key history is
+//! checked, made durable and applied to cached contacts *before* the locator is
+//! judged, so a refused locator cannot lose a revocation it carried.
+//!
 //! [`serve_public`] is the accept loop the hidden service forwards to. It
 //! accepts only loopback peers, handles one connection at a time under hard
 //! timeouts, and ends on global stop. One-at-a-time is a deliberate
-//! simplification, not a performance claim: a slow client holds the loop until
-//! its timeout.
+//! simplification, not a performance claim.
 //!
 //! Not here: building the export view from a store or persona (the owner does
 //! that and calls [`AnonNode::publish`]), per-OS secrets, URI handlers, OS
@@ -28,10 +45,10 @@ use std::fs::File;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use did_mini::{FreshnessPins, Kel};
+use did_mini::{verify_delegation, FreshnessPins, Kel};
 use mini_bearer::TcpBearer;
 
 use crate::adapter::LocalCore;
@@ -39,14 +56,11 @@ use crate::export::{ExportPolicyHandle, PublicExportView, ReadBudget};
 use crate::locator::{LocatorBundle, LocatorPins, VerifiedServiceLocator};
 use crate::name::{MininetLink, PersonaLabel};
 use crate::profile::{
-    AnonymousConnector, DeadlineGuard, IsolationContext, NetworkBroker, NetworkProfile,
-    OperationBudget, Purpose,
+    AnonymousConnector, DeadlineGuard, HostingGate, IsolationContext, NetworkBroker,
+    NetworkProfile, OperationBudget, Purpose,
 };
 use crate::service::{fetch_verified, list_approved, serve_connection};
 use crate::{AnonError, Result};
-
-/// The published view, shared with the public service thread.
-pub type ViewSlot = Arc<Mutex<Option<PublicExportView>>>;
 
 /// Most characters of one object's text shown to the browser.
 const MAX_SHOWN_TEXT: usize = 64 * 1024;
@@ -56,14 +70,57 @@ const READ_DEADLINE_MS: u64 = 30_000;
 const MAX_REQUESTS_PER_CONNECTION: usize = 8;
 /// Absolute time one public connection may last, however slowly it trickles.
 const CONNECTION_DEADLINE: Duration = Duration::from_secs(15);
-/// Most persisted key histories loaded at start.
-const MAX_STORED_KELS: usize = 4096;
+/// Most persisted key histories (load and import use the same bound).
+pub const MAX_STORED_KELS: usize = 4096;
+
+type Slot = Arc<Mutex<Option<PublicExportView>>>;
 
 /// A verified contact with the key histories needed to verify its objects.
+#[derive(Clone)]
 struct Contact {
     locator: VerifiedServiceLocator,
     persona_kel: Kel,
     delegate_kel: Kel,
+}
+
+impl Contact {
+    /// Whether the contact's delegate is still authorised by its persona.
+    fn authorised(&self) -> bool {
+        verify_delegation(&self.persona_kel, &self.delegate_kel).is_ok()
+    }
+}
+
+struct Inner {
+    pins: LocatorPins,
+    freshness: FreshnessPins,
+    contacts: HashMap<String, Contact>,
+}
+
+/// What the public service reads. It is a handle, not the slot: the only way
+/// to change what is published is through the owning [`AnonNode`], which
+/// applies the generation rules. Cloning shares the same state.
+#[derive(Clone)]
+pub struct PublicHost {
+    slot: Slot,
+    policy: ExportPolicyHandle,
+    gate: HostingGate,
+}
+
+impl PublicHost {
+    /// Whether serving is closed (offline, stopped, or the export stopped).
+    fn closed(&self) -> bool {
+        !self.gate.allowed() || self.policy.is_stopped()
+    }
+
+    /// The view to serve and the time, evaluated *now*; `None` when hosting is
+    /// not allowed or nothing is published.
+    fn current(&self, clock: fn() -> u64) -> Option<(PublicExportView, u64)> {
+        if self.closed() {
+            return None;
+        }
+        let view = self.slot.lock().ok()?.clone()?;
+        Some((view, clock()))
+    }
 }
 
 /// The node's state. Generic over the connector so tests can use a fake and
@@ -72,17 +129,54 @@ pub struct AnonNode<C: AnonymousConnector> {
     network_id: [u8; 32],
     broker: NetworkBroker,
     policy: ExportPolicyHandle,
-    view: ViewSlot,
-    pins: LocatorPins,
+    published: Slot,
+    inner: Mutex<Inner>,
     pins_path: PathBuf,
-    freshness: FreshnessPins,
     state_dir: PathBuf,
-    contacts: HashMap<String, Contact>,
     connector: C,
+    clock: fn() -> u64,
     /// Exclusive lock on the state directory, held for the node's lifetime so
     /// two nodes cannot overwrite each other's pins.
     _lock: File,
-    clock: fn() -> u64,
+}
+
+#[cfg(unix)]
+fn private_dir(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// No platform ACL is applied on other targets; the directories keep whatever
+/// the parent grants. Contact files disclose which personas the owner reads.
+#[cfg(not(unix))]
+fn private_dir(_path: &std::path::Path) -> Result<()> {
+    Ok(())
+}
+
+fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(crate::locator::MAX_KEL_PROOF_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > crate::locator::MAX_KEL_PROOF_BYTES {
+        return Err(AnonError::LimitExceeded);
+    }
+    Ok(bytes)
+}
+
+fn kel_file_name(kel: &Kel) -> Result<String> {
+    let scid: String = kel
+        .did()
+        .scid()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    if scid.is_empty() {
+        return Err(AnonError::Malformed);
+    }
+    Ok(format!("{scid}.kel"))
 }
 
 impl<C: AnonymousConnector> AnonNode<C> {
@@ -94,7 +188,8 @@ impl<C: AnonymousConnector> AnonNode<C> {
         connector: C,
         clock: fn() -> u64,
     ) -> Result<Self> {
-        std::fs::create_dir_all(&state_dir)?;
+        mini_durable::create_dir_all(&state_dir)?;
+        private_dir(&state_dir)?;
         let lock = mini_durable::try_lock_exclusive(&state_dir.join("node.lock"))
             .map_err(|_| AnonError::Io("another node holds this state directory".into()))?;
         let pins_path = state_dir.join("locator-pins.bin");
@@ -114,8 +209,7 @@ impl<C: AnonymousConnector> AnonNode<C> {
                 if loaded > MAX_STORED_KELS {
                     return Err(AnonError::LimitExceeded);
                 }
-                let bytes = read_bounded(&path)?;
-                let kel = Kel::from_bytes(&bytes)?;
+                let kel = Kel::from_bytes(&read_bounded(&path)?)?;
                 freshness.check_and_pin(&kel)?;
             }
         }
@@ -123,21 +217,28 @@ impl<C: AnonymousConnector> AnonNode<C> {
             network_id,
             broker: NetworkBroker::offline(),
             policy: ExportPolicyHandle::new(),
-            view: Arc::new(Mutex::new(None)),
-            pins,
+            published: Arc::new(Mutex::new(None)),
+            inner: Mutex::new(Inner {
+                pins,
+                freshness,
+                contacts: HashMap::new(),
+            }),
             pins_path,
-            freshness,
             state_dir,
-            contacts: HashMap::new(),
             connector,
             clock,
             _lock: lock,
         })
     }
 
-    /// Change the network profile (invalidates every earlier grant and open
-    /// session).
-    pub fn set_profile(&mut self, profile: NetworkProfile) {
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Change the network profile. This one call governs outbound reads (open
+    /// sessions are cancelled) *and* hosting (the public service refuses new
+    /// requests and closes its open sockets): leaving `AnonymousOnly` ends both.
+    pub fn set_profile(&self, profile: NetworkProfile) {
         self.broker.set_profile(profile);
     }
 
@@ -146,55 +247,138 @@ impl<C: AnonymousConnector> AnonNode<C> {
         self.broker.profile()
     }
 
-    /// Shared revocation state for the public service.
+    /// The handle the public service serves from.
+    pub fn public_host(&self) -> PublicHost {
+        PublicHost {
+            slot: self.published.clone(),
+            policy: self.policy.clone(),
+            gate: self.broker.hosting_gate(),
+        }
+    }
+
+    /// The revocation handle views are built under (see
+    /// [`crate::PublicExportBuilder`]); a view built under any other handle
+    /// is refused by [`Self::publish`].
     pub fn policy(&self) -> ExportPolicyHandle {
         self.policy.clone()
     }
 
-    /// The slot the public service reads the published view from.
-    pub fn view_slot(&self) -> ViewSlot {
-        self.view.clone()
-    }
-
-    /// Publish (replace) the approved view served to anonymous readers.
-    ///
-    /// The view must have been built under this node's own policy handle
-    /// ([`Self::policy`]); otherwise the node's stop and revocation would not
-    /// govern it, so it is refused.
-    pub fn publish(&mut self, view: PublicExportView) -> Result<()> {
-        if !view.is_bound_to(&self.policy) {
+    /// Publish the approved view served to anonymous readers. It must have been
+    /// built under this node's policy handle at its *current* generation, and
+    /// nothing may already be published: to replace a view, [`Self::unpublish`]
+    /// first, rebuild under the new generation, then publish. That order is
+    /// what guarantees the old snapshot stops being served the instant it is
+    /// withdrawn.
+    pub fn publish(&self, view: PublicExportView) -> Result<()> {
+        if !view.is_bound_to(&self.policy) || view.generation() != self.policy.generation() {
             return Err(AnonError::GrantInvalid);
         }
-        *self.view.lock().map_err(|_| AnonError::Protocol)? = Some(view);
+        let mut slot = self.published.lock().map_err(|_| AnonError::Protocol)?;
+        if slot.is_some() {
+            return Err(AnonError::GrantInvalid);
+        }
+        *slot = Some(view);
         Ok(())
     }
 
-    /// Add a contact from a bundle. It is verified (network, key histories,
-    /// freshness, delegation, signature) and pinned; the pins are written
-    /// durably *before* the contact becomes usable, so a crash cannot forget a
-    /// pin that was relied on.
-    pub fn add_contact(&mut self, bundle: &LocatorBundle) -> Result<()> {
+    /// Withdraw what is published. Every snapshot already handed to a
+    /// connection is revoked (its generation is no longer current) before the
+    /// slot is cleared, so nothing more is disclosed from it.
+    pub fn unpublish(&self) {
+        self.policy.revoke_all();
+        if let Ok(mut slot) = self.published.lock() {
+            *slot = None;
+        }
+    }
+
+    fn kel_files(&self) -> usize {
+        std::fs::read_dir(self.state_dir.join("kels"))
+            .map(|d| {
+                d.filter_map(std::result::Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "kel"))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Durably record a verified key history so freshness survives a restart.
+    fn persist_kel(&self, kel: &Kel) -> Result<()> {
+        let dir = self.state_dir.join("kels");
+        mini_durable::create_dir_all(&dir)?;
+        private_dir(&dir)?;
+        mini_durable::atomic_replace(&dir.join(kel_file_name(kel)?), &kel.to_bytes())?;
+        Ok(())
+    }
+
+    /// Add a contact from a bundle, as an evidence transaction:
+    ///
+    /// 1. the two key histories must be authentic and not older than what is
+    ///    already known (a stale history is refused here);
+    /// 2. they are made durable, and applied to every cached contact (one whose
+    ///    delegation they revoke is dropped);
+    /// 3. only then is the locator judged. A refused locator has already
+    ///    contributed its history, and a validly signed equivocation is
+    ///    recorded durably before the refusal is reported.
+    ///
+    /// Capacity is checked before anything is committed, so every accepted
+    /// import leaves a state that restarts.
+    pub fn add_contact(&self, bundle: &LocatorBundle) -> Result<()> {
         let now = (self.clock)();
-        let verified =
-            match bundle.verify(self.network_id, now, &mut self.freshness, &mut self.pins) {
-                Ok(v) => v,
-                Err(e) => {
-                    // A validly signed equivocation is recorded as evidence in the
-                    // pins; make that durable before reporting the rejection so a
-                    // restart cannot lose it.
-                    if e == AnonError::SequenceConflict {
-                        self.pins.save(&self.pins_path)?;
-                    }
-                    return Err(e);
-                }
-            };
         let persona_kel = Kel::from_bytes(&bundle.persona_kel)?;
         let delegate_kel = Kel::from_bytes(&bundle.delegate_kel)?;
-        self.pins.save(&self.pins_path)?;
+        persona_kel.verify()?;
+        delegate_kel.verify()?;
+        let mut inner = self.inner();
+
+        let new_files = [&persona_kel, &delegate_kel]
+            .iter()
+            .filter(|k| {
+                kel_file_name(k)
+                    .map(|n| !self.state_dir.join("kels").join(n).exists())
+                    .unwrap_or(true)
+            })
+            .count();
+        if self.kel_files() + new_files > MAX_STORED_KELS {
+            return Err(AnonError::LimitExceeded);
+        }
+
+        inner.freshness.check_and_pin(&persona_kel)?;
+        inner.freshness.check_and_pin(&delegate_kel)?;
         self.persist_kel(&persona_kel)?;
         self.persist_kel(&delegate_kel)?;
+        // Apply the newer history to cached contacts; drop any whose delegate
+        // is no longer authorised.
+        for contact in inner.contacts.values_mut() {
+            if contact.persona_kel.scid() == persona_kel.scid()
+                && persona_kel.len() >= contact.persona_kel.len()
+            {
+                contact.persona_kel = persona_kel.clone();
+            }
+            if contact.delegate_kel.scid() == delegate_kel.scid()
+                && delegate_kel.len() >= contact.delegate_kel.len()
+            {
+                contact.delegate_kel = delegate_kel.clone();
+            }
+        }
+        inner.contacts.retain(|_, c| c.authorised());
+
+        let Inner {
+            pins,
+            freshness,
+            contacts,
+        } = &mut *inner;
+        let verified = match bundle.verify(self.network_id, now, freshness, pins) {
+            Ok(v) => v,
+            Err(e) => {
+                if e == AnonError::SequenceConflict {
+                    pins.save(&self.pins_path)?;
+                }
+                return Err(e);
+            }
+        };
+        pins.save(&self.pins_path)?;
         let key = PersonaLabel::from_did(verified.persona())?.hostname();
-        self.contacts.insert(
+        contacts.insert(
             key,
             Contact {
                 locator: verified,
@@ -205,45 +389,22 @@ impl<C: AnonymousConnector> AnonNode<C> {
         Ok(())
     }
 
-    /// Durably record a verified key history so freshness survives a restart.
-    fn persist_kel(&self, kel: &Kel) -> Result<()> {
-        let scid: String = kel
-            .did()
-            .scid()
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .collect();
-        if scid.is_empty() {
-            return Err(AnonError::Malformed);
-        }
-        let dir = self.state_dir.join("kels");
-        std::fs::create_dir_all(&dir)?;
-        mini_durable::atomic_replace(&dir.join(format!("{scid}.kel")), &kel.to_bytes())?;
-        Ok(())
-    }
-
-    /// How many contacts are loaded.
+    /// How many contacts are currently usable.
     pub fn contact_count(&self) -> usize {
-        self.contacts.len()
+        self.inner().contacts.len()
     }
 
-    /// Global stop: the broker (open and future reads) and the public service.
-    pub fn stop_all(&mut self) {
+    /// Whether the node has been stopped.
+    pub fn is_stopped(&self) -> bool {
+        self.broker.is_stopped() || self.policy.is_stopped()
+    }
+
+    /// Global stop: the broker (open and future reads, hosting) and the
+    /// export. Safe to call from any thread at any time.
+    pub fn stop_all(&self) {
         self.broker.stop();
         self.policy.stop();
     }
-}
-
-fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(crate::locator::MAX_KEL_PROOF_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > crate::locator::MAX_KEL_PROOF_BYTES {
-        return Err(AnonError::LimitExceeded);
-    }
-    Ok(bytes)
 }
 
 fn shown(bytes: &[u8]) -> String {
@@ -251,10 +412,10 @@ fn shown(bytes: &[u8]) -> String {
     text.chars().take(MAX_SHOWN_TEXT).collect()
 }
 
-impl<C: AnonymousConnector> LocalCore for AnonNode<C> {
+impl<C: AnonymousConnector + Send + Sync + 'static> LocalCore for AnonNode<C> {
     fn status(&self) -> String {
         let published = self
-            .view
+            .published
             .lock()
             .ok()
             .and_then(|v| v.as_ref().map(PublicExportView::len))
@@ -267,19 +428,26 @@ impl<C: AnonymousConnector> LocalCore for AnonNode<C> {
         format!(
             "profile={profile} stopped={} contacts={} published={published}",
             self.broker.is_stopped(),
-            self.contacts.len()
+            self.contact_count()
         )
     }
 
-    fn read(&mut self, link: &MininetLink) -> Result<Vec<(String, String)>> {
+    fn read(&self, link: &MininetLink) -> Result<Vec<(String, String)>> {
+        // Copy what is needed and let go of the lock: the network I/O below
+        // can take as long as the deadline, and Stop must not wait for it.
         let contact = self
+            .inner()
             .contacts
             .get(&link.persona.hostname())
+            .cloned()
             .ok_or(AnonError::NotApproved)?;
-        let locator = contact.locator.clone();
-        let (persona_kel, delegate_kel) =
-            (contact.persona_kel.clone(), contact.delegate_kel.clone());
         let now = (self.clock)();
+        // Re-check at use time: the delegation may have been revoked since the
+        // contact was added.
+        if !contact.authorised() {
+            return Err(AnonError::CapabilityDenied);
+        }
+        let locator = contact.locator.clone();
         let budget = OperationBudget {
             deadline_ms: now + READ_DEADLINE_MS,
             max_bytes: 4 * 1024 * 1024,
@@ -304,7 +472,12 @@ impl<C: AnonymousConnector> LocalCore for AnonNode<C> {
                 // and the signer must be the delegate the locator named.
                 for o in &batch.objects {
                     if o.author_device != locator.locator().delegate
-                        || mini_objects::verify_provenance(o, &persona_kel, &delegate_kel).is_err()
+                        || mini_objects::verify_provenance(
+                            o,
+                            &contact.persona_kel,
+                            &contact.delegate_kel,
+                        )
+                        .is_err()
                     {
                         return Err(AnonError::NotApproved);
                     }
@@ -328,37 +501,28 @@ impl<C: AnonymousConnector> LocalCore for AnonNode<C> {
         }
     }
 
-    fn stop(&mut self) {
+    fn stop(&self) {
         self.stop_all();
     }
 }
 
 /// Accept loop for the hidden service's loopback target. Returns when
-/// `shutdown` is set or the policy is stopped.
+/// `shutdown` is set or hosting is closed (stop, or the profile left
+/// `AnonymousOnly`).
 pub fn serve_public(
     listener: &TcpListener,
-    view: &ViewSlot,
-    policy: &ExportPolicyHandle,
+    host: &PublicHost,
     budget: ReadBudget,
     clock: fn() -> u64,
     shutdown: &AtomicBool,
 ) -> Result<()> {
-    serve_public_with_deadline(
-        listener,
-        view,
-        policy,
-        budget,
-        clock,
-        shutdown,
-        CONNECTION_DEADLINE,
-    )
+    serve_public_with_deadline(listener, host, budget, clock, shutdown, CONNECTION_DEADLINE)
 }
 
 /// [`serve_public`] with an explicit absolute per-connection deadline.
 pub fn serve_public_with_deadline(
     listener: &TcpListener,
-    view: &ViewSlot,
-    policy: &ExportPolicyHandle,
+    host: &PublicHost,
     budget: ReadBudget,
     clock: fn() -> u64,
     shutdown: &AtomicBool,
@@ -368,12 +532,13 @@ pub fn serve_public_with_deadline(
         return Err(AnonError::ProfileDenied);
     }
     listener.set_nonblocking(true)?;
-    while !shutdown.load(Ordering::SeqCst) && !policy.is_stopped() {
+    while !shutdown.load(Ordering::SeqCst) && !host.policy.is_stopped() {
         match listener.accept() {
             Ok((stream, peer)) => {
                 // The hidden service forwards from loopback; anything else is
-                // not Tor and is dropped without a word.
-                if !peer.ip().is_loopback() {
+                // not Tor and is dropped without a word. So is anything that
+                // arrives while hosting is closed.
+                if !peer.ip().is_loopback() || host.closed() {
                     continue;
                 }
                 stream.set_nonblocking(false)?;
@@ -381,20 +546,20 @@ pub fn serve_public_with_deadline(
                 stream.set_write_timeout(Some(Duration::from_secs(10)))?;
                 // Per-read timeouts alone let a client that trickles a byte
                 // every few seconds hold the loop forever, so the whole
-                // connection also has an absolute deadline, enforced by
-                // shutting the socket down from a watchdog.
-                let watchdog = DeadlineGuard::start(stream.try_clone()?, connection_deadline);
+                // connection also has an absolute deadline, and it is cut the
+                // moment hosting closes (offline, stop, export stop).
+                let watched = host.clone();
+                let guard =
+                    DeadlineGuard::start(stream.try_clone()?, connection_deadline, move || {
+                        watched.closed()
+                    });
                 let Ok(mut bearer) = TcpBearer::from_stream(stream) else {
                     continue;
                 };
                 let _ = serve_connection(&mut bearer, MAX_REQUESTS_PER_CONNECTION, budget, || {
-                    if policy.is_stopped() {
-                        return None;
-                    }
-                    let current = view.lock().ok()?.clone()?;
-                    Some((current, clock()))
+                    host.current(clock)
                 });
-                drop(watchdog);
+                drop(guard);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -412,6 +577,7 @@ mod tests {
     use std::thread;
 
     use did_mini::{Capabilities, Controller};
+    use mini_bearer::Bearer;
     use mini_objects::{Object, ObjectBuilder, ObjectId, ObjectType, Payload};
 
     use super::*;
@@ -419,6 +585,7 @@ mod tests {
     use crate::locator::{ServiceLocatorV1, ServiceRole};
     use crate::onion::OnionV3Endpoint;
     use crate::profile::AnonymousReadSession;
+    use crate::proto::{PublicReadRequest, PublicReadResponse, Refusal};
 
     const NET: [u8; 32] = [3; 32];
     const NOW: u64 = 1_000_000;
@@ -452,10 +619,32 @@ mod tests {
         }
     }
 
+    /// Never connects: proves a refusal happened before any dial.
+    struct Never(Arc<std::sync::atomic::AtomicUsize>);
+    impl AnonymousConnector for Never {
+        fn connect_public(
+            &self,
+            _: &NetworkBroker,
+            _: &crate::RouteGrant,
+            _: &VerifiedServiceLocator,
+            _: u64,
+        ) -> Result<AnonymousReadSession> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(AnonError::Io("test connector never connects".into()))
+        }
+    }
+
     struct Source(Object);
     impl ObjectRead for Source {
         fn read_object(&self, id: &ObjectId) -> Result<Option<Object>> {
             Ok((self.0.id() == id).then(|| self.0.clone()))
+        }
+    }
+
+    struct Many(Vec<Object>);
+    impl ObjectRead for Many {
+        fn read_object(&self, id: &ObjectId) -> Result<Option<Object>> {
+            Ok(self.0.iter().find(|o| o.id() == id).cloned())
         }
     }
 
@@ -465,7 +654,6 @@ mod tests {
         object: Object,
     }
 
-    /// A view of the world's object built under the node's own policy handle.
     fn view_for<C: AnonymousConnector>(w: &World, node: &AnonNode<C>) -> PublicExportView {
         PublicExportBuilder::build(
             &w.persona,
@@ -516,6 +704,10 @@ mod tests {
         d
     }
 
+    fn node(name: &str, addr: &str) -> AnonNode<Direct> {
+        AnonNode::new(NET, dir(name), Direct(addr.parse().unwrap()), clock).unwrap()
+    }
+
     /// Start the public service for `node` on a loopback port.
     fn start_service<C: AnonymousConnector>(
         node: &AnonNode<C>,
@@ -526,19 +718,11 @@ mod tests {
     ) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let (view, policy) = (node.view_slot(), node.policy());
+        let host = node.public_host();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let h = thread::spawn(move || {
-            serve_public(
-                &listener,
-                &view,
-                &policy,
-                ReadBudget::default(),
-                clock,
-                &flag,
-            )
-            .unwrap();
+            serve_public(&listener, &host, ReadBudget::default(), clock, &flag).unwrap();
         });
         (addr, stop, h)
     }
@@ -551,26 +735,42 @@ mod tests {
         }
     }
 
+    /// A raw client request, returning the typed reply (or the I/O error).
+    fn raw_request(
+        addr: std::net::SocketAddr,
+        persona: &did_mini::Did,
+    ) -> std::result::Result<PublicReadResponse, ()> {
+        let stream = TcpStream::connect(addr).map_err(|_| ())?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .map_err(|_| ())?;
+        let mut b = TcpBearer::from_stream(stream).map_err(|_| ())?;
+        b.send(
+            &PublicReadRequest::ListApproved {
+                persona: persona.clone(),
+            }
+            .to_bytes()
+            .unwrap(),
+        )
+        .map_err(|_| ())?;
+        let frame = b.recv().map_err(|_| ())?;
+        PublicReadResponse::from_bytes(&frame).map_err(|_| ())
+    }
+
     #[test]
     fn a_new_node_is_offline_and_reads_nothing_until_the_owner_enables_it() {
         let w = world();
         let d = dir("offline");
-        let mut node = AnonNode::new(
-            NET,
-            d.clone(),
-            Direct("127.0.0.1:9".parse().unwrap()),
-            clock,
-        )
-        .unwrap();
+        let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let node = AnonNode::new(NET, d.clone(), Never(dials.clone()), clock).unwrap();
         assert!(node.status().contains("profile=offline"));
         node.add_contact(&w.bundle).unwrap();
         assert_eq!(node.contact_count(), 1);
-        // Offline: refused before any connection is attempted.
         assert_eq!(
             node.read(&link(&w, true)).unwrap_err(),
             AnonError::ProfileDenied
         );
-        // An unknown persona is "not available", same as unapproved.
+        assert_eq!(dials.load(Ordering::SeqCst), 0, "refused before any dial");
         let other = MininetLink {
             persona: PersonaLabel::from_did(
                 &Controller::incept_single_from_seeds(&[90; 32], &[91; 32])
@@ -582,27 +782,20 @@ mod tests {
         };
         node.set_profile(NetworkProfile::AnonymousOnly);
         assert_eq!(node.read(&other).unwrap_err(), AnonError::NotApproved);
+        assert_eq!(dials.load(Ordering::SeqCst), 0);
         std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
     fn two_nodes_publish_and_read_end_to_end_with_policy_enforced() {
         let w = world();
-        // Publisher side.
-        let mut publisher = AnonNode::new(
-            NET,
-            dir("pub"),
-            Direct("127.0.0.1:9".parse().unwrap()),
-            clock,
-        )
-        .unwrap();
-        let view = view_for(&w, &publisher);
-        publisher.publish(view).unwrap();
+        let publisher = node("pub", "127.0.0.1:9");
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
+        publisher.publish(view_for(&w, &publisher)).unwrap();
         assert!(publisher.status().contains("published=1"));
         let (addr, stop, service) = start_service(&publisher);
 
-        // Reader side, pointed at that service.
-        let mut reader = AnonNode::new(NET, dir("read"), Direct(addr), clock).unwrap();
+        let reader = AnonNode::new(NET, dir("read"), Direct(addr), clock).unwrap();
         reader.add_contact(&w.bundle).unwrap();
         reader.set_profile(NetworkProfile::AnonymousOnly);
 
@@ -611,45 +804,142 @@ mod tests {
         assert_eq!(listed[0].0, w.object.id().as_str());
         let items = reader.read(&link(&w, true)).unwrap();
         assert_eq!(items.len(), 1);
-        // Peer content is data: markup is carried verbatim for the page to
-        // render as text, never interpreted here.
         assert_eq!(items[0].1, "<b>hello</b> node");
 
-        // Global stop on the reader refuses the next read before it connects.
         reader.stop_all();
         assert_eq!(
             reader.read(&link(&w, true)).unwrap_err(),
             AnonError::Stopped
         );
-
-        // Stopping the publisher ends the service.
         publisher.stop_all();
         service.join().unwrap();
         stop.store(true, Ordering::SeqCst);
     }
 
     #[test]
-    fn unpublishing_makes_the_service_refuse_new_reads() {
+    fn hosting_is_closed_unless_the_profile_is_anonymous_only() {
         let w = world();
-        let mut publisher = AnonNode::new(
-            NET,
-            dir("pub2"),
-            Direct("127.0.0.1:9".parse().unwrap()),
-            clock,
+        let publisher = node("host-gate", "127.0.0.1:9");
+        publisher.publish(view_for(&w, &publisher)).unwrap();
+        let (addr, stop, service) = start_service(&publisher);
+        // Offline (the default): a populated publisher serves nothing.
+        assert!(
+            !matches!(
+                raw_request(addr, &w.persona),
+                Ok(PublicReadResponse::Approved(_))
+            ),
+            "an offline node must not serve its approved list"
+        );
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
+        assert!(matches!(
+            raw_request(addr, &w.persona),
+            Ok(PublicReadResponse::Approved(ids)) if ids.len() == 1
+        ));
+        // Leaving AnonymousOnly closes hosting again, without a Stop.
+        publisher.set_profile(NetworkProfile::Offline);
+        assert!(!matches!(
+            raw_request(addr, &w.persona),
+            Ok(PublicReadResponse::Approved(_))
+        ));
+        // And an *open* connection is cut the moment hosting closes.
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
+        let idle = TcpStream::connect(addr).unwrap();
+        idle.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        publisher.set_profile(NetworkProfile::Offline);
+        let started = std::time::Instant::now();
+        let mut b = TcpBearer::from_stream(idle).unwrap();
+        assert!(b.recv().is_err(), "the idle connection should be cut");
+        assert!(started.elapsed() < Duration::from_secs(3));
+        stop.store(true, Ordering::SeqCst);
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn a_withdrawn_view_is_not_served_even_to_a_connection_opened_before_it() {
+        let w = world();
+        let publisher = node("withdraw", "127.0.0.1:9");
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
+        publisher.publish(view_for(&w, &publisher)).unwrap();
+        let (addr, stop, service) = start_service(&publisher);
+        // Connect first, request only after the owner withdraws.
+        let stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut b = TcpBearer::from_stream(stream).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        publisher.unpublish();
+        b.send(
+            &PublicReadRequest::ListApproved {
+                persona: w.persona.clone(),
+            }
+            .to_bytes()
+            .unwrap(),
         )
         .unwrap();
-        let view = view_for(&w, &publisher);
-        publisher.publish(view).unwrap();
+        // A closed connection without a reply is also a refusal.
+        if let Ok(frame) = b.recv() {
+            assert!(
+                matches!(
+                    PublicReadResponse::from_bytes(&frame),
+                    Ok(PublicReadResponse::Refused(_))
+                ),
+                "a withdrawn view was served"
+            );
+        }
+        stop.store(true, Ordering::SeqCst);
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn publishing_requires_the_current_generation_and_an_empty_slot() {
+        let w = world();
+        let node = node("generation", "127.0.0.1:9");
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        // Built under another policy.
+        let foreign = PublicExportBuilder::build(
+            &w.persona,
+            &[w.object.id().clone()],
+            &Source(w.object.clone()),
+            &ExportPolicyHandle::new(),
+            NOW,
+            NOW + 1000,
+        )
+        .unwrap();
+        assert_eq!(node.publish(foreign).unwrap_err(), AnonError::GrantInvalid);
+
+        let first = view_for(&w, &node);
+        let stale = view_for(&w, &node);
+        node.publish(first).unwrap();
+        // The slot is occupied: replacing is unpublish-then-publish.
+        assert_eq!(
+            node.publish(view_for(&w, &node)).unwrap_err(),
+            AnonError::GrantInvalid
+        );
+        node.unpublish();
+        // A view built before the unpublish belongs to the old generation and
+        // cannot be put back.
+        assert_eq!(node.publish(stale).unwrap_err(), AnonError::GrantInvalid);
+        assert!(node.publish(view_for(&w, &node)).is_ok());
+        // Revoking through the node's own handle revokes what is published.
+        node.policy().revoke_all();
+        assert!(!node.public_host().current(clock).unwrap().0.is_live(NOW));
+    }
+
+    #[test]
+    fn unpublishing_makes_the_service_refuse_new_reads() {
+        let w = world();
+        let publisher = node("pub2", "127.0.0.1:9");
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
+        publisher.publish(view_for(&w, &publisher)).unwrap();
         let (addr, stop, service) = start_service(&publisher);
-        let mut reader = AnonNode::new(NET, dir("read2"), Direct(addr), clock).unwrap();
+        let reader = AnonNode::new(NET, dir("read2"), Direct(addr), clock).unwrap();
         reader.add_contact(&w.bundle).unwrap();
         reader.set_profile(NetworkProfile::AnonymousOnly);
         assert!(reader.read(&link(&w, true)).is_ok());
-
-        // Clearing the slot is how the owner unpublishes.
-        *publisher.view_slot().lock().unwrap() = None;
+        publisher.unpublish();
         assert!(reader.read(&link(&w, true)).is_err());
-
         stop.store(true, Ordering::SeqCst);
         service.join().unwrap();
     }
@@ -659,7 +949,7 @@ mod tests {
         let w = world();
         let d = dir("pins");
         {
-            let mut node = AnonNode::new(
+            let node = AnonNode::new(
                 NET,
                 d.clone(),
                 Direct("127.0.0.1:9".parse().unwrap()),
@@ -669,10 +959,7 @@ mod tests {
             node.add_contact(&w.bundle).unwrap();
         }
         assert!(d.join("locator-pins.bin").exists());
-        // A restarted node loads the pin; the same record at the same sequence
-        // verifies (identical bytes), but a different record at that sequence
-        // is refused.
-        let mut node = AnonNode::new(
+        let node = AnonNode::new(
             NET,
             d.clone(),
             Direct("127.0.0.1:9".parse().unwrap()),
@@ -680,33 +967,12 @@ mod tests {
         )
         .unwrap();
         assert!(node.add_contact(&w.bundle).is_ok());
-        let other = {
-            let mut persona = Controller::incept_single_from_seeds(&[21; 32], &[22; 32]).unwrap();
-            let delegate =
-                Controller::incept_device_single_from_seeds(&persona.did(), &[23; 32], &[24; 32])
-                    .unwrap();
-            persona
-                .delegate_device(&delegate.did(), Capabilities::SIGN.with(Capabilities::POST))
-                .unwrap();
-            let l = ServiceLocatorV1::issue(
-                NET,
-                &persona.did(),
-                &delegate,
-                ServiceRole::PublicRead,
-                1,
-                OnionV3Endpoint::from_public_key([5; 32], 80).unwrap(), // different endpoint
-                1,
-                NOW - 1,
-                NOW + 600_000,
-            )
-            .unwrap();
-            LocatorBundle::new(&l, &persona.kel(), &delegate.kel()).unwrap()
-        };
+        let other = rival_bundle(5);
         assert_eq!(
             node.add_contact(&other).unwrap_err(),
             AnonError::SequenceConflict
         );
-        // A corrupt pin file is an error, never "no pins".
+        drop(node);
         std::fs::write(d.join("locator-pins.bin"), b"garbage").unwrap();
         assert!(AnonNode::new(
             NET,
@@ -718,16 +984,39 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
+    /// A second validly signed record at the same sequence as `world()`'s.
+    fn rival_bundle(endpoint_key: u8) -> LocatorBundle {
+        let mut persona = Controller::incept_single_from_seeds(&[21; 32], &[22; 32]).unwrap();
+        let delegate =
+            Controller::incept_device_single_from_seeds(&persona.did(), &[23; 32], &[24; 32])
+                .unwrap();
+        persona
+            .delegate_device(&delegate.did(), Capabilities::SIGN.with(Capabilities::POST))
+            .unwrap();
+        let l = ServiceLocatorV1::issue(
+            NET,
+            &persona.did(),
+            &delegate,
+            ServiceRole::PublicRead,
+            1,
+            OnionV3Endpoint::from_public_key([endpoint_key; 32], 80).unwrap(),
+            1,
+            NOW - 1,
+            NOW + 600_000,
+        )
+        .unwrap();
+        LocatorBundle::new(&l, &persona.kel(), &delegate.kel()).unwrap()
+    }
+
     #[test]
     fn the_public_service_refuses_a_non_loopback_listener() {
+        let node = node("nonloop", "127.0.0.1:9");
         let listener = TcpListener::bind("0.0.0.0:0").unwrap();
-        let view: ViewSlot = Arc::new(Mutex::new(None));
         let stop = AtomicBool::new(false);
         assert_eq!(
             serve_public(
                 &listener,
-                &view,
-                &ExportPolicyHandle::new(),
+                &node.public_host(),
                 ReadBudget::default(),
                 clock,
                 &stop
@@ -735,46 +1024,6 @@ mod tests {
             .unwrap_err(),
             AnonError::ProfileDenied
         );
-    }
-
-    struct Many(Vec<Object>);
-    impl ObjectRead for Many {
-        fn read_object(&self, id: &ObjectId) -> Result<Option<Object>> {
-            Ok(self.0.iter().find(|o| o.id() == id).cloned())
-        }
-    }
-
-    #[test]
-    fn a_view_built_under_another_policy_is_refused() {
-        let w = world();
-        let mut node = AnonNode::new(
-            NET,
-            dir("policy"),
-            Direct("127.0.0.1:9".parse().unwrap()),
-            clock,
-        )
-        .unwrap();
-        let foreign = PublicExportBuilder::build(
-            &w.persona,
-            &[w.object.id().clone()],
-            &Source(w.object.clone()),
-            &ExportPolicyHandle::new(),
-            NOW,
-            NOW + 1000,
-        )
-        .unwrap();
-        assert_eq!(node.publish(foreign).unwrap_err(), AnonError::GrantInvalid);
-        let own = view_for(&w, &node);
-        assert!(node.publish(own).is_ok());
-        // Revoking through the node's own handle now really revokes it.
-        node.policy().revoke_all();
-        assert!(!node
-            .view_slot()
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .is_live(NOW));
     }
 
     #[test]
@@ -805,8 +1054,7 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    #[test]
-    fn key_history_freshness_survives_a_restart() {
+    fn rotating_persona() -> (Controller, Controller) {
         let mut persona = Controller::incept_single_from_seeds(&[31; 32], &[32; 32]).unwrap();
         let delegate =
             Controller::incept_device_single_from_seeds(&persona.did(), &[33; 32], &[34; 32])
@@ -814,31 +1062,34 @@ mod tests {
         persona
             .delegate_device(&delegate.did(), Capabilities::SIGN.with(Capabilities::POST))
             .unwrap();
-        let issue = |p: &Controller, role: ServiceRole| {
-            let l = ServiceLocatorV1::issue(
-                NET,
-                &p.did(),
-                &delegate,
-                role,
-                1,
-                OnionV3Endpoint::from_public_key([8; 32], 80).unwrap(),
-                1,
-                NOW - 1,
-                NOW + 600_000,
-            )
-            .unwrap();
-            LocatorBundle::new(&l, &p.kel(), &delegate.kel()).unwrap()
-        };
-        // A bundle carrying the persona history *before* a rotation, and one
-        // after. Different roles, so only key-history freshness (not the
-        // locator rollback pin) can tell them apart.
-        let old = issue(&persona, ServiceRole::PublicRead);
-        persona.rotate().unwrap();
-        let new = issue(&persona, ServiceRole::Replica);
+        (persona, delegate)
+    }
 
+    fn issue(p: &Controller, d: &Controller, role: ServiceRole, key: u8) -> LocatorBundle {
+        let l = ServiceLocatorV1::issue(
+            NET,
+            &p.did(),
+            d,
+            role,
+            1,
+            OnionV3Endpoint::from_public_key([key; 32], 80).unwrap(),
+            1,
+            NOW - 1,
+            NOW + 600_000,
+        )
+        .unwrap();
+        LocatorBundle::new(&l, &p.kel(), &d.kel()).unwrap()
+    }
+
+    #[test]
+    fn key_history_freshness_survives_a_restart() {
+        let (mut persona, delegate) = rotating_persona();
+        let old = issue(&persona, &delegate, ServiceRole::PublicRead, 8);
+        persona.rotate().unwrap();
+        let new = issue(&persona, &delegate, ServiceRole::Replica, 8);
         let d = dir("fresh");
         {
-            let mut node = AnonNode::new(
+            let node = AnonNode::new(
                 NET,
                 d.clone(),
                 Direct("127.0.0.1:9".parse().unwrap()),
@@ -847,7 +1098,7 @@ mod tests {
             .unwrap();
             node.add_contact(&new).unwrap();
         }
-        let mut node = AnonNode::new(
+        let node = AnonNode::new(
             NET,
             d.clone(),
             Direct("127.0.0.1:9".parse().unwrap()),
@@ -862,24 +1113,87 @@ mod tests {
     }
 
     #[test]
+    fn a_revoking_history_cuts_off_the_cached_contact_even_when_its_own_locator_is_unusable() {
+        let (mut persona, delegate) = rotating_persona();
+        let good = issue(&persona, &delegate, ServiceRole::PublicRead, 8);
+        let d = dir("revoke");
+        let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let node = AnonNode::new(NET, d.clone(), Never(dials.clone()), clock).unwrap();
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        node.add_contact(&good).unwrap();
+        assert_eq!(node.contact_count(), 1);
+
+        // The persona revokes the delegate. The bundle carrying that newer
+        // history has a locator that cannot itself be accepted (the revoked
+        // delegate signed it), but the *history* must still take effect.
+        persona.revoke_device(&delegate.did()).unwrap();
+        let revoking = issue(&persona, &delegate, ServiceRole::PublicRead, 9);
+        assert!(node.add_contact(&revoking).is_err());
+        assert_eq!(node.contact_count(), 0, "the revoked contact must be gone");
+        let label = MininetLink {
+            persona: PersonaLabel::from_did(&persona.did()).unwrap(),
+            object: None,
+        };
+        assert_eq!(node.read(&label).unwrap_err(), AnonError::NotApproved);
+        assert_eq!(
+            dials.load(Ordering::SeqCst),
+            0,
+            "no dial for a revoked contact"
+        );
+        drop(node);
+
+        // A restart cannot restore the revoked authority: the older bundle is
+        // refused against the persisted newer history.
+        let node = AnonNode::new(NET, d.clone(), Never(dials), clock).unwrap();
+        assert!(node.add_contact(&good).is_err());
+        assert_eq!(node.contact_count(), 0);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_stored_history_capacity_is_checked_before_anything_is_committed() {
+        let w = world();
+        let d = dir("capacity");
+        let node = AnonNode::new(
+            NET,
+            d.clone(),
+            Direct("127.0.0.1:9".parse().unwrap()),
+            clock,
+        )
+        .unwrap();
+        let kels = d.join("kels");
+        std::fs::create_dir_all(&kels).unwrap();
+        // Fill to one short of the limit with placeholder history files.
+        for i in 0..MAX_STORED_KELS - 1 {
+            std::fs::write(kels.join(format!("filler{i}.kel")), b"x").unwrap();
+        }
+        // A bundle needs room for two new histories: refused up front...
+        assert_eq!(
+            node.add_contact(&w.bundle).unwrap_err(),
+            AnonError::LimitExceeded
+        );
+        // ...with nothing half-written: no contact, no pins, no new history.
+        assert_eq!(node.contact_count(), 0);
+        assert!(!d.join("locator-pins.bin").exists());
+        assert_eq!(
+            std::fs::read_dir(&kels).unwrap().count(),
+            MAX_STORED_KELS - 1
+        );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn content_that_does_not_verify_as_the_personas_is_never_shown() {
         let w = world();
         let persona_did = w.persona.clone();
-        // An object that *claims* the persona but is signed by an unrelated,
-        // undelegated device: integrity and claimed author both look fine.
         let rogue = Controller::incept_device_single_from_seeds(&persona_did, &[61; 32], &[62; 32])
             .unwrap();
         let forged = ObjectBuilder::new(ObjectType::POST)
             .payload(Payload::Public(b"forged".to_vec()))
             .sign(&persona_did, &rogue)
             .unwrap();
-        let mut publisher = AnonNode::new(
-            NET,
-            dir("forge-pub"),
-            Direct("127.0.0.1:9".parse().unwrap()),
-            clock,
-        )
-        .unwrap();
+        let publisher = node("forge-pub", "127.0.0.1:9");
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
         let view = PublicExportBuilder::build(
             &persona_did,
             &[forged.id().clone()],
@@ -891,7 +1205,7 @@ mod tests {
         .unwrap();
         publisher.publish(view).unwrap();
         let (addr, stop, service) = start_service(&publisher);
-        let mut reader = AnonNode::new(NET, dir("forge-read"), Direct(addr), clock).unwrap();
+        let reader = AnonNode::new(NET, dir("forge-read"), Direct(addr), clock).unwrap();
         reader.add_contact(&w.bundle).unwrap();
         reader.set_profile(NetworkProfile::AnonymousOnly);
         let link = MininetLink {
@@ -906,23 +1220,20 @@ mod tests {
     #[test]
     fn a_client_that_trickles_bytes_cannot_hold_the_service_past_the_deadline() {
         use std::io::Write;
-        let node = AnonNode::new(
-            NET,
-            dir("trickle"),
-            Direct("127.0.0.1:9".parse().unwrap()),
-            clock,
-        )
-        .unwrap();
+        let w = world();
+        let node = node("trickle", "127.0.0.1:9");
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        // A valid, live view is published: the slow client is slow, not idle.
+        node.publish(view_for(&w, &node)).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let (view, policy) = (node.view_slot(), node.policy());
+        let host = node.public_host();
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let service = thread::spawn(move || {
             serve_public_with_deadline(
                 &listener,
-                &view,
-                &policy,
+                &host,
                 ReadBudget::default(),
                 clock,
                 &flag,
@@ -930,8 +1241,6 @@ mod tests {
             )
             .unwrap();
         });
-        // Start a frame header and then dribble: each read is well inside any
-        // per-read timeout, so only the absolute deadline can end it.
         let mut slow = TcpStream::connect(addr).unwrap();
         slow.write_all(&[0, 0, 0, 200]).unwrap();
         let started = std::time::Instant::now();
@@ -945,16 +1254,79 @@ mod tests {
         }
         assert!(closed, "the connection should have been cut");
         assert!(started.elapsed() < Duration::from_secs(3));
-        // And the loop is free again for an honest client.
+        // The loop is free again: an honest request is answered.
+        assert!(matches!(
+            raw_request(addr, &w.persona),
+            Ok(PublicReadResponse::Approved(_))
+        ));
         stop.store(true, Ordering::SeqCst);
         service.join().unwrap();
+    }
+
+    #[test]
+    fn stop_releases_a_reader_blocked_on_a_silent_service() {
+        let w = world();
+        // A service that accepts and never answers.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = silent.local_addr().unwrap();
+        let reader = Arc::new(AnonNode::new(NET, dir("silent"), Direct(addr), clock).unwrap());
+        reader.add_contact(&w.bundle).unwrap();
+        reader.set_profile(NetworkProfile::AnonymousOnly);
+        let (r2, l) = (reader.clone(), link(&w, true));
+        let t = thread::spawn(move || r2.read(&l));
+        let (_held, _) = silent.accept().unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        reader.stop_all();
+        let res = t.join().unwrap();
+        assert!(res.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "stop must release the blocked read promptly, not wait for its deadline"
+        );
+    }
+
+    #[test]
+    fn a_grant_from_another_broker_is_refused_by_the_connector() {
+        let w = world();
+        let a = node("brk-a", "127.0.0.1:9");
+        let b = node("brk-b", "127.0.0.1:9");
+        a.set_profile(NetworkProfile::AnonymousOnly);
+        b.set_profile(NetworkProfile::AnonymousOnly);
+        let locator = ServiceLocatorV1::from_bytes(&w.bundle.locator).unwrap();
+        let mut freshness = FreshnessPins::new();
+        let mut pins = LocatorPins::new();
+        let verified = w
+            .bundle
+            .verify(NET, NOW, &mut freshness, &mut pins)
+            .unwrap();
+        let _ = locator;
+        let grant = a
+            .broker
+            .authorize_anonymous(
+                &verified,
+                Purpose::PublicRead,
+                IsolationContext::fresh().unwrap(),
+                OperationBudget {
+                    deadline_ms: NOW + 10_000,
+                    max_bytes: 1024,
+                    max_objects: 4,
+                },
+                NOW,
+            )
+            .unwrap();
+        assert_eq!(
+            b.broker.revalidate(&grant, NOW).unwrap_err(),
+            AnonError::GrantInvalid
+        );
+        assert!(a.broker.revalidate(&grant, NOW).is_ok());
     }
 
     #[test]
     fn equivocation_evidence_is_durable_even_though_the_contact_is_rejected() {
         let w = world();
         let d = dir("evidence");
-        let mut node = AnonNode::new(
+        let node = AnonNode::new(
             NET,
             d.clone(),
             Direct("127.0.0.1:9".parse().unwrap()),
@@ -962,35 +1334,23 @@ mod tests {
         )
         .unwrap();
         node.add_contact(&w.bundle).unwrap();
-        // A second validly signed record at the same sequence, different bytes.
-        let mut persona = Controller::incept_single_from_seeds(&[21; 32], &[22; 32]).unwrap();
-        let delegate =
-            Controller::incept_device_single_from_seeds(&persona.did(), &[23; 32], &[24; 32])
-                .unwrap();
-        persona
-            .delegate_device(&delegate.did(), Capabilities::SIGN.with(Capabilities::POST))
-            .unwrap();
-        let rival = ServiceLocatorV1::issue(
-            NET,
-            &persona.did(),
-            &delegate,
-            ServiceRole::PublicRead,
-            1,
-            OnionV3Endpoint::from_public_key([5; 32], 80).unwrap(),
-            1,
-            NOW - 1,
-            NOW + 600_000,
-        )
-        .unwrap();
-        let rival = LocatorBundle::new(&rival, &persona.kel(), &delegate.kel()).unwrap();
         assert_eq!(
-            node.add_contact(&rival).unwrap_err(),
+            node.add_contact(&rival_bundle(5)).unwrap_err(),
             AnonError::SequenceConflict
         );
         drop(node);
-        // After a restart the evidence is still there.
         let reloaded = LocatorPins::load(&d.join("locator-pins.bin")).unwrap();
         assert_eq!(reloaded.conflicts().len(), 1);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn an_unavailable_reply_is_a_typed_refusal_not_a_hang() {
+        // Sanity for the wire shape the gate tests rely on.
+        let r = PublicReadResponse::Refused(Refusal::Unavailable);
+        assert_eq!(
+            PublicReadResponse::from_bytes(&r.to_bytes().unwrap()).unwrap(),
+            r
+        );
     }
 }

@@ -36,6 +36,7 @@ pub(crate) fn connect_via_socks(
     endpoint: &OnionV3Endpoint,
     isolation: &IsolationContext,
     timeout: Duration,
+    cancelled: impl Fn() -> bool + Send + 'static,
 ) -> Result<TcpStream> {
     if !proxy.ip().is_loopback() {
         return Err(AnonError::ProfileDenied);
@@ -46,12 +47,18 @@ pub(crate) fn connect_via_socks(
     let mut stream = TcpStream::connect_timeout(&proxy, timeout)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    handshake(
+    // The whole negotiation shares one absolute deadline and can be cancelled
+    // (stop, profile change); per-read timeouts alone would let a proxy that
+    // dribbles replies hold it open.
+    let guard = crate::profile::DeadlineGuard::start(stream.try_clone()?, timeout, cancelled);
+    let negotiated = handshake(
         &mut stream,
         &endpoint.hostname(),
         endpoint.port(),
         isolation.token().as_bytes(),
-    )?;
+    );
+    drop(guard);
+    negotiated?;
     // The session's own deadlines are the caller's concern from here on.
     stream.set_read_timeout(None)?;
     stream.set_write_timeout(None)?;
@@ -285,8 +292,14 @@ pub(crate) mod tests {
         let iso = IsolationContext::fresh().unwrap();
         for addr in ["8.8.8.8:9050", "192.168.1.5:9050", "[2001:db8::1]:9050"] {
             assert_eq!(
-                connect_via_socks(addr.parse().unwrap(), &e, &iso, Duration::from_secs(1))
-                    .unwrap_err(),
+                connect_via_socks(
+                    addr.parse().unwrap(),
+                    &e,
+                    &iso,
+                    Duration::from_secs(1),
+                    || false
+                )
+                .unwrap_err(),
                 AnonError::ProfileDenied
             );
         }

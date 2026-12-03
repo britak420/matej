@@ -160,6 +160,13 @@ impl PublicReadResponse {
 
     /// Strict decoding with the reader's own limits.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::from_bytes_bounded(bytes, crate::export::MAX_EXPORT_OBJECTS)
+    }
+
+    /// As [`Self::from_bytes`], but a listing (or an object reply) may name at
+    /// most `max_entries` entries: the count is checked before any entry is
+    /// parsed, so an oversized claim costs nothing.
+    pub fn from_bytes_bounded(bytes: &[u8], max_entries: usize) -> Result<Self> {
         if bytes.len() > MAX_RESPONSE_BYTES {
             return Err(AnonError::LimitExceeded);
         }
@@ -170,7 +177,7 @@ impl PublicReadResponse {
         let out = match r.u8()? {
             1 => {
                 let n = r.u32()? as usize;
-                if n > crate::export::MAX_EXPORT_OBJECTS {
+                if n > max_entries.min(crate::export::MAX_EXPORT_OBJECTS) {
                     return Err(AnonError::LimitExceeded);
                 }
                 let mut ids = Vec::with_capacity(n.min(1024));
@@ -183,7 +190,7 @@ impl PublicReadResponse {
             }
             2 => {
                 let n = r.u32()? as usize;
-                if n > MAX_REQUEST_IDS {
+                if n > MAX_REQUEST_IDS.min(max_entries) {
                     return Err(AnonError::LimitExceeded);
                 }
                 let mut objs = Vec::with_capacity(n);
@@ -241,7 +248,14 @@ fn answer(
         return PublicReadResponse::Refused(Refusal::Unavailable);
     }
     match req {
-        PublicReadRequest::ListApproved { .. } => PublicReadResponse::Approved(view.ids()),
+        PublicReadRequest::ListApproved { .. } => {
+            // A listing is the first page of the sorted approved ids, never
+            // more than the server's own object limit. Pagination is not
+            // built; a larger view is read by fetching known ids.
+            let mut ids = view.ids();
+            ids.truncate(budget.max_objects);
+            PublicReadResponse::Approved(ids)
+        }
         PublicReadRequest::FetchObjects { ids, .. } => {
             match serve_objects(view, &ids, budget, now_ms) {
                 Ok(objs) => PublicReadResponse::Objects(objs),

@@ -144,9 +144,25 @@ fn login(child: &mut Child) -> Session {
         reuse.starts_with("HTTP/1.1 403"),
         "token must be single use"
     );
-    let session = http(
+    // The capability travels in the redirect's fragment, never in a cookie.
+    let capability = boot
+        .lines()
+        .find_map(|l| l.strip_prefix("Location: /#"))
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(!boot.contains(&format!("{capability};")), "{boot}");
+    // A cookie alone is not enough.
+    let cookie_only = http(
         ui,
         &format!("GET /api/session HTTP/1.1\r\nHost: 127.0.0.1:{ui}\r\nCookie: {cookie}\r\n\r\n"),
+    );
+    assert!(cookie_only.starts_with("HTTP/1.1 403"), "{cookie_only}");
+    let session = http(
+        ui,
+        &format!(
+            "GET /api/session HTTP/1.1\r\nHost: 127.0.0.1:{ui}\r\nCookie: {cookie}\r\nX-Capability: {capability}\r\n\r\n"
+        ),
     );
     let csrf = session
         .split("\"csrf\":\"")
@@ -164,7 +180,7 @@ fn login(child: &mut Child) -> Session {
                 ui,
                 &format!(
                     "POST /api/command HTTP/1.1\r\nHost: 127.0.0.1:{ui}\r\nOrigin: http://127.0.0.1:{ui}\r\n\
-                     Cookie: {cookie}\r\nX-CSRF-Token: {csrf}\r\n\
+                     Cookie: {cookie}\r\nX-Capability: {capability}\r\nX-CSRF-Token: {csrf}\r\n\
                      Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
                     body.len()
                 ),
