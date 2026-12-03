@@ -894,7 +894,7 @@
       "title": "Android beta slice 8 (issue #204, hub #196): the first point where \"does"
     },
     {
-      "bytes": 6331,
+      "bytes": 7136,
       "group": "ci",
       "headings": [
         {
@@ -974,29 +974,29 @@
         "app",
         "name",
         "metadata",
+        "build",
         "verification-metadata",
         "xml",
-        "sdkmanager",
         "verification",
+        "run",
+        "recorded",
         "uses",
         "actions",
-        "needs",
+        "artifact",
         "committed",
         "dependency",
-        "recorded",
-        "run",
-        "artifact",
         "nothing",
-        "build",
+        "needs",
         "maven",
         "cannot",
         "file",
         "here",
-        "sha256"
+        "sha256",
+        "they"
       ],
-      "lines": 145,
+      "lines": 160,
       "path": ".github/workflows/android-dependency-verification.yml",
-      "sha256": "160bade8078633b078d594c76e699e44e347c991716832fa7d8ac5183aed05aa",
+      "sha256": "25889dd72deee1710525fdfded7f59a3b266a071f33df16d765a9f0407834dfc",
       "symbols": [],
       "title": "Issue #203 (hub #196): generate Gradle dependency-verification metadata for"
     },
@@ -118408,7 +118408,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1668852,
+      "bytes": 1669460,
       "group": "docs",
       "headings": [
         {
@@ -118840,7 +118840,7 @@
       ],
       "lines": 26936,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "85845751bd71cc39ba44b8d9949c35728a64cfab1d5331a4c6bf9775f06c7a3b",
+      "sha256": "72cd7ab5b487778484b3c3e4f14773eb2efe84a041d2383f45bd5c90743efabb",
       "symbols": [],
       "title": "Decision Log"
     },
