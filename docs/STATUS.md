@@ -3354,3 +3354,16 @@ only uses `textContent`. 74 `mini-anon` tests (11 for the adapter, one over a
 real loopback socket). **Not done:** real-browser and fuzz testing, a wired node
 binary, per-OS URI handlers and vaults. Does not defend against other processes
 running as the same OS user. No anonymity is claimed; unaudited.
+
+### `mini-anon` node wiring (D-0570)
+
+`AnonNode` composes broker, durable locator pins, contacts, the published view
+and a connector; `serve_public` is the loopback accept loop the hidden service
+forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
+public service and the browser adapter, starts offline, prints a single-use
+launch URL and shuts down (killing Tor) when the owner presses Stop. 95 library
+tests plus 2 binary tests that drive the real binary against a **stand-in `tor`
+script**. **No live Tor test**; the binary serves an empty view until the
+owner's tooling publishes one; contacts load from files at start; no OS egress
+rules, vaults or URI handlers; supervision is Unix-only. No anonymity is
+claimed; unaudited.

@@ -26982,3 +26982,20 @@ retirement; fuzz targets; a multiprocess partition test.
 **Required follow-up:** browser-driven and fuzz tests; per-OS launch and URI activation; a node binary that wires adapter, provider and service; independent review before any user-facing claim.
 
 **Supersedes / superseded by:** extends D-0567/D-0568; supersedes nothing.
+
+
+### D-0570 — Node wiring for `mini-anon`: `AnonNode`, the loopback public service and the `mini-anon-node` binary (builds on D-0567–D-0569)  ·  *Accepted for implementation (Founder direction 2026-12-03); not audited, no anonymity claim, no live Tor test*
+
+**Decision:** (1) `AnonNode` composes the existing capability types into one node: a broker (starting **offline**), the durable rollback pins (a corrupt pin file refuses to start; contacts are verified and their pins written durably *before* a contact becomes usable), the published export view and its revocation handle, and an injected connector. Reads go broker → grant → connector → verified fetch, so the node cannot reach a route the broker has not granted; the browser adapter's closed command set (`status`, `read`, `stop`) is unchanged and cannot change the profile. (2) `serve_public` is the accept loop the hidden service forwards to: loopback listener only, loopback peers only, one connection at a time under hard timeouts, per-connection request cap, the published view re-read on every request, ending on global stop. (3) `mini-anon-node` wires a supervised Tor process (pinned digest, no shell), the public service and the adapter; it starts offline unless `--enable-anonymous` is given, prints a single-use launch URL, and exits when the owner presses Stop, killing the supervised Tor. (4) The binary is exercised end to end against a **stand-in `tor` script** (digest check, launch token, cookie, CSRF, forged-origin refusal, status, stop, exit); the library is exercised with two nodes publishing and reading over a loopback connector.
+
+**Reason:** The earlier decisions delivered the parts; a node only exists when they are composed without a second, looser path. Putting composition in one type keeps the rule "the only route is a granted route" in one place, and the binary stays a thin shell around it.
+
+**Constitutional impact:** No Tier-F invariant touched; no value/governance edge; no new cryptography. Typed-domain rule respected: the node's operations are the named `read`/`publish`/`add_contact`/`stop_all` calls, not a generic request.
+
+**Implementation status:** library `node` module and `mini-anon-node` binary with 5 node tests and 2 binary tests (95 library tests in total). **Not built or verified:** any live Tor run (circuit building, onion publication, real error behaviour); building and publishing an export view from a store or persona through the binary (the owner's tooling must call `AnonNode::publish`; the binary serves an empty view); adding contacts at runtime (contacts load from files at start); per-OS vaults, `mininet://` URI handlers, and OS-level egress rules; Windows supervision (refused: no private-directory ACL). The public service handles one connection at a time, which a slow client can hold until its timeout.
+
+**Failure point:** **No anonymity is claimed.** A node that is wired is not thereby anonymous: Tor, the OS, the owner's behaviour and persona hygiene decide that, and none of those were tested. The binary passing its end-to-end test with a stand-in `tor` shows the wiring and shutdown work, not that Tor works. Nothing is audited and nothing may carry real value (D-0037/D-0047).
+
+**Required follow-up:** a live-Tor integration test on a real network and per OS; building and publishing a view from a store/persona; runtime contact management that keeps the closed browser command set; OS-level egress policy; per-OS vaults and URI handlers; independent review; measured evidence before any user-facing anonymity wording.
+
+**Supersedes / superseded by:** extends D-0567/D-0568/D-0569; supersedes nothing.

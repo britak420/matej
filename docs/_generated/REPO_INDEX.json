@@ -1,9 +1,9 @@
 {
   "counts": {
     "crates": 99,
-    "files": 1407,
-    "headings": 4574,
-    "rust_symbols": 17050
+    "files": 1410,
+    "headings": 4575,
+    "rust_symbols": 17103
   },
   "crates": {
     "askama_derive": {
@@ -2113,7 +2113,7 @@
       ],
       "lines": 523,
       "path": "README.md",
-      "sha256": "1a1995fa50c1e76da5088d74db324aed37cd4b8d2ef965ad9443ac522cfce631",
+      "sha256": "74c0a3fd8f32865d6608ba8fbe63aefcb7047ea5d6ad46677911234fd7e7ad0e",
       "symbols": [],
       "title": "Mininet"
     },
@@ -8340,6 +8340,73 @@
       "title": "use crate::{AnonError, Result};"
     },
     {
+      "bytes": 6541,
+      "group": "crate:mini-anon",
+      "headings": [],
+      "keywords": [
+        "args",
+        "map_err",
+        "value",
+        "to_string",
+        "some",
+        "node",
+        "need",
+        "std",
+        "pathbuf",
+        "state_dir",
+        "none",
+        "ok_or_else",
+        "tor",
+        "service",
+        "tor_bin",
+        "tor_blake3",
+        "network_id",
+        "u16",
+        "format",
+        "parse",
+        "path",
+        "contacts",
+        "hex32",
+        "string"
+      ],
+      "lines": 171,
+      "path": "crates/mini-anon/src/bin/mini-anon-node.rs",
+      "sha256": "7b07b28e8ae40a12b1b1c20f591d02ee4136c3c296e2628357a2e14c7d9db80a",
+      "symbols": [
+        {
+          "kind": "fn",
+          "line": 27,
+          "name": "now_ms"
+        },
+        {
+          "kind": "fn",
+          "line": 33,
+          "name": "hex32"
+        },
+        {
+          "kind": "struct",
+          "line": 44,
+          "name": "Args"
+        },
+        {
+          "kind": "fn",
+          "line": 56,
+          "name": "parse"
+        },
+        {
+          "kind": "fn",
+          "line": 91,
+          "name": "run"
+        },
+        {
+          "kind": "fn",
+          "line": 152,
+          "name": "main"
+        }
+      ],
+      "title": "use std::io::Write;"
+    },
+    {
       "bytes": 2983,
       "group": "crate:mini-anon",
       "headings": [],
@@ -8858,13 +8925,14 @@
       "title": "mod tests {"
     },
     {
-      "bytes": 4255,
+      "bytes": 4319,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
         "tor",
         "persona",
         "adapter",
+        "node",
         "onion",
         "service",
         "locator",
@@ -8876,7 +8944,6 @@
         "proto",
         "inventory",
         "socks5",
-        "node",
         "anonymity",
         "route",
         "strict",
@@ -8887,9 +8954,9 @@
         "anonymous",
         "public"
       ],
-      "lines": 92,
+      "lines": 94,
       "path": "crates/mini-anon/src/lib.rs",
-      "sha256": "4ffe439af8685daf53d00400bd67f1c42b82808dcfd37e3ec2f74fe5e64e8bdf",
+      "sha256": "752c462db4efe153ec309d937754fdee2892630284593b666f9565c27c5cee9b",
       "symbols": [
         {
           "kind": "mod",
@@ -8929,41 +8996,46 @@
         {
           "kind": "mod",
           "line": 61,
-          "name": "onion"
+          "name": "node"
         },
         {
           "kind": "mod",
           "line": 62,
-          "name": "persona"
+          "name": "onion"
         },
         {
           "kind": "mod",
           "line": 63,
-          "name": "profile"
+          "name": "persona"
         },
         {
           "kind": "mod",
           "line": 64,
-          "name": "proto"
+          "name": "profile"
         },
         {
           "kind": "mod",
           "line": 65,
-          "name": "service"
+          "name": "proto"
         },
         {
           "kind": "mod",
           "line": 66,
+          "name": "service"
+        },
+        {
+          "kind": "mod",
+          "line": 67,
           "name": "tor"
         },
         {
           "kind": "mod",
-          "line": 68,
+          "line": 69,
           "name": "inventory"
         },
         {
           "kind": "mod",
-          "line": 69,
+          "line": 70,
           "name": "socks5"
         }
       ],
@@ -9607,6 +9679,248 @@
         }
       ],
       "title": "use std::collections::BTreeMap;"
+    },
+    {
+      "bytes": 20648,
+      "group": "crate:mini-anon",
+      "headings": [],
+      "keywords": [
+        "self",
+        "view",
+        "profile",
+        "new",
+        "policy",
+        "std",
+        "anonnode",
+        "service",
+        "node",
+        "clock",
+        "anonymousconnector",
+        "broker",
+        "public",
+        "pins",
+        "viewslot",
+        "publish",
+        "contacts",
+        "published",
+        "publicexportview",
+        "one",
+        "exportpolicyhandle",
+        "result",
+        "connector",
+        "network_id"
+      ],
+      "lines": 594,
+      "path": "crates/mini-anon/src/node.rs",
+      "sha256": "a25f4564d88db3d84da8a3910c4faaaa8c964764cfd994429c517957b8277584",
+      "symbols": [
+        {
+          "kind": "type",
+          "line": 47,
+          "name": "ViewSlot"
+        },
+        {
+          "kind": "const",
+          "line": 50,
+          "name": "MAX_SHOWN_TEXT"
+        },
+        {
+          "kind": "const",
+          "line": 52,
+          "name": "READ_DEADLINE_MS"
+        },
+        {
+          "kind": "const",
+          "line": 54,
+          "name": "MAX_REQUESTS_PER_CONNECTION"
+        },
+        {
+          "kind": "struct",
+          "line": 58,
+          "name": "AnonNode"
+        },
+        {
+          "kind": "impl",
+          "line": 71,
+          "name": "AnonNode<C>"
+        },
+        {
+          "kind": "fn",
+          "line": 74,
+          "name": "new"
+        },
+        {
+          "kind": "fn",
+          "line": 99,
+          "name": "set_profile"
+        },
+        {
+          "kind": "fn",
+          "line": 104,
+          "name": "profile"
+        },
+        {
+          "kind": "fn",
+          "line": 109,
+          "name": "policy"
+        },
+        {
+          "kind": "fn",
+          "line": 114,
+          "name": "view_slot"
+        },
+        {
+          "kind": "fn",
+          "line": 119,
+          "name": "publish"
+        },
+        {
+          "kind": "fn",
+          "line": 128,
+          "name": "add_contact"
+        },
+        {
+          "kind": "fn",
+          "line": 138,
+          "name": "contact_count"
+        },
+        {
+          "kind": "fn",
+          "line": 143,
+          "name": "stop_all"
+        },
+        {
+          "kind": "fn",
+          "line": 149,
+          "name": "shown"
+        },
+        {
+          "kind": "impl",
+          "line": 154,
+          "name": "LocalCore"
+        },
+        {
+          "kind": "fn",
+          "line": 155,
+          "name": "status"
+        },
+        {
+          "kind": "fn",
+          "line": 174,
+          "name": "read"
+        },
+        {
+          "kind": "fn",
+          "line": 218,
+          "name": "stop"
+        },
+        {
+          "kind": "fn",
+          "line": 225,
+          "name": "serve_public"
+        },
+        {
+          "kind": "mod",
+          "line": 269,
+          "name": "tests"
+        },
+        {
+          "kind": "const",
+          "line": 283,
+          "name": "NET"
+        },
+        {
+          "kind": "const",
+          "line": 284,
+          "name": "NOW"
+        },
+        {
+          "kind": "fn",
+          "line": 286,
+          "name": "clock"
+        },
+        {
+          "kind": "struct",
+          "line": 292,
+          "name": "Direct"
+        },
+        {
+          "kind": "impl",
+          "line": 293,
+          "name": "AnonymousConnector"
+        },
+        {
+          "kind": "fn",
+          "line": 294,
+          "name": "connect_public"
+        },
+        {
+          "kind": "struct",
+          "line": 315,
+          "name": "Source"
+        },
+        {
+          "kind": "impl",
+          "line": 316,
+          "name": "ObjectRead"
+        },
+        {
+          "kind": "fn",
+          "line": 317,
+          "name": "read_object"
+        },
+        {
+          "kind": "struct",
+          "line": 322,
+          "name": "World"
+        },
+        {
+          "kind": "fn",
+          "line": 328,
+          "name": "world"
+        },
+        {
+          "kind": "fn",
+          "line": 369,
+          "name": "dir"
+        },
+        {
+          "kind": "fn",
+          "line": 376,
+          "name": "start_service"
+        },
+        {
+          "kind": "fn",
+          "line": 402,
+          "name": "link"
+        },
+        {
+          "kind": "fn",
+          "line": 411,
+          "name": "a_new_node_is_offline_and_reads_nothing_until_the_owner_enables_it"
+        },
+        {
+          "kind": "fn",
+          "line": 445,
+          "name": "two_nodes_publish_and_read_end_to_end_with_policy_enforced"
+        },
+        {
+          "kind": "fn",
+          "line": 487,
+          "name": "unpublishing_makes_the_service_refuse_new_reads"
+        },
+        {
+          "kind": "fn",
+          "line": 512,
+          "name": "a_contact_is_pinned_durably_and_a_restart_still_refuses_a_rollback"
+        },
+        {
+          "kind": "fn",
+          "line": 576,
+          "name": "the_public_service_refuses_a_non_loopback_listener"
+        }
+      ],
+      "title": "use std::collections::HashMap;"
     },
     {
       "bytes": 6877,
@@ -10991,6 +11305,68 @@
         }
       ],
       "title": "use std::fs;"
+    },
+    {
+      "bytes": 6814,
+      "group": "crate:mini-anon",
+      "headings": [],
+      "keywords": [
+        "unwrap",
+        "http",
+        "std",
+        "cookie",
+        "command",
+        "format",
+        "tor",
+        "token",
+        "status",
+        "assert",
+        "free_port",
+        "csrf",
+        "dir",
+        "to_string",
+        "nhost",
+        "hex",
+        "script",
+        "stop",
+        "string",
+        "new",
+        "digest",
+        "first",
+        "starts_with",
+        "bootstrap"
+      ],
+      "lines": 203,
+      "path": "crates/mini-anon/tests/node_binary.rs",
+      "sha256": "b321152350db37f8d7df4c9d0c84e6b01795c0f770f9bd8fbf96c82ec813a65e",
+      "symbols": [
+        {
+          "kind": "fn",
+          "line": 13,
+          "name": "free_port"
+        },
+        {
+          "kind": "fn",
+          "line": 21,
+          "name": "http"
+        },
+        {
+          "kind": "fn",
+          "line": 30,
+          "name": "hex"
+        },
+        {
+          "kind": "fn",
+          "line": 35,
+          "name": "the_node_binary_starts_offline_serves_the_page_and_stops_on_request"
+        },
+        {
+          "kind": "fn",
+          "line": 164,
+          "name": "the_binary_refuses_to_start_with_a_swapped_tor_binary_or_missing_options"
+        }
+      ],
+      "title": "use std::io::{BufRead, BufReader, Read, Write};"
     },
     {
       "bytes": 427,
@@ -121556,7 +121932,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1683060,
+      "bytes": 1686711,
       "group": "docs",
       "headings": [
         {
@@ -121975,20 +122351,20 @@
         "review",
         "phase",
         "one",
+        "direction",
         "batch",
         "signed",
         "design",
-        "direction",
         "local",
         "release",
         "audit",
         "log",
-        "roadmap",
-        "closes"
+        "implementation",
+        "roadmap"
       ],
-      "lines": 26985,
+      "lines": 27002,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "d757063afdc73acb5c0d54eb0c92e5e00c16ae70c2b4728c654154af010521b0",
+      "sha256": "2ebf90e8e5381a7203b9732cb9788670db545c3f63893cfb2736108a1048bd60",
       "symbols": [],
       "title": "Decision Log"
     },
@@ -123401,7 +123777,7 @@
       "title": "Mininet social network product contract"
     },
     {
-      "bytes": 223156,
+      "bytes": 223912,
       "group": "docs",
       "headings": [
         {
@@ -123583,6 +123959,11 @@
           "level": 3,
           "line": 3347,
           "text": "`mini-anon` local browser adapter (D-0569)"
+        },
+        {
+          "level": 3,
+          "line": 3358,
+          "text": "`mini-anon` node wiring (D-0570)"
         }
       ],
       "keywords": [
@@ -123611,9 +123992,9 @@
         "development",
         "gates"
       ],
-      "lines": 3357,
+      "lines": 3370,
       "path": "docs/STATUS.md",
-      "sha256": "c405884a39e15e87ccd52c0192b81e4b166dffee2eee4f3005c49ba3f23e595f",
+      "sha256": "af056edf9360bff251d647587225a071df4bd2865315f952badd8755e7dfab66",
       "symbols": [],
       "title": "Implementation status"
     },

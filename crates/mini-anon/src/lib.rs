@@ -58,6 +58,7 @@ pub mod adapter;
 pub mod export;
 pub mod locator;
 pub mod name;
+pub mod node;
 pub mod onion;
 pub mod persona;
 pub mod profile;
@@ -78,6 +79,7 @@ pub use locator::{
     LocatorBundle, LocatorPins, ServiceLocatorV1, ServiceRole, VerifiedServiceLocator,
 };
 pub use name::{MininetLink, PersonaLabel, Petnames};
+pub use node::{serve_public, AnonNode, ViewSlot};
 pub use onion::OnionV3Endpoint;
 pub use persona::{Persona, PersonaSecrets};
 pub use profile::{
