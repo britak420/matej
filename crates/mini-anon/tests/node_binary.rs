@@ -688,6 +688,57 @@ fn owner_options_are_validated_and_a_reader_never_creates_keys() {
 }
 
 #[test]
+fn a_verified_inbox_imports_a_new_contact_without_restarting_the_node() {
+    use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicLocatorRequest, RootCustody};
+
+    let _serial = serial();
+    let s = setup("inbox-live", "#!/bin/sh\nexec sleep 60\n");
+    let inbox = s.dir.join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    // The operator explicitly enables the local inbox; the node still starts
+    // offline and no Tor process is launched.
+    let mut child = spawn(&s, &["--inbox", inbox.to_str().unwrap()]);
+    let session = login(&mut child);
+    assert!((session.command)("op=status").contains("contacts=0"));
+
+    // A second persona signs a canonical, self-contained locator bundle.
+    let root = RootCustody::create(&s.dir.join("cold/root")).unwrap();
+    root.export_signer(&s.dir.join("hot/signer")).unwrap();
+    let signer = OnlineSigner::open(&s.dir.join("hot/signer")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let locator = signer
+        .issue_public_locator(PublicLocatorRequest {
+            network_id: [7u8; 32],
+            endpoint: mini_anon::OnionV3Endpoint::from_public_key([23; 32], 80).unwrap(),
+            issued_at_ms: now,
+            expires_at_ms: now + 60_000,
+        })
+        .unwrap();
+    let path = inbox.join("friend.contact");
+    std::fs::write(&path, locator.to_bytes().unwrap()).unwrap();
+
+    // The browser command set remains status/read/stop. The separate operator
+    // inbox is polled and imports verified data without a browser mutation API.
+    let mut imported = false;
+    for _ in 0..60 {
+        if (session.command)("op=status").contains("contacts=1") {
+            imported = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(imported, "the running node did not accept the signed locator");
+    assert!((session.command)("op=stop").contains("\\"stopped\\":true"));
+    assert!(wait_exit(&mut child).success());
+    drop(signer);
+    drop(root);
+    std::fs::remove_dir_all(&s.dir).unwrap();
+}
+
+#[test]
 fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let _serial = serial();
