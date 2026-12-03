@@ -182,10 +182,10 @@ impl VerifiedInbox {
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use did_mini::{Capabilities, Controller, FreshnessPins, Kel};
+    use did_mini::{Capabilities, Controller};
 
     use super::*;
-    use crate::locator::{LocatorPins, ServiceLocatorV1, ServiceRole};
+    use crate::locator::{ServiceLocatorV1, ServiceRole};
     use crate::profile::{AnonymousReadSession, NetworkBroker, RouteGrant};
     use crate::{OnionV3Endpoint, VerifiedServiceLocator};
 
