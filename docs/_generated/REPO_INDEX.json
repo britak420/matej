@@ -1,9 +1,9 @@
 {
   "counts": {
     "crates": 99,
-    "files": 1402,
-    "headings": 4572,
-    "rust_symbols": 16891
+    "files": 1406,
+    "headings": 4573,
+    "rust_symbols": 16978
   },
   "crates": {
     "askama_derive": {
@@ -2113,7 +2113,7 @@
       ],
       "lines": 523,
       "path": "README.md",
-      "sha256": "c8bf74fe718e2c2e498f738cd9cbf1048b48412a3f3f5bd20b28787c18a69080",
+      "sha256": "a03b52cece55c67a221bfdea6a5bc8b861db3e18e134e0080de80df59ba0ae9e",
       "symbols": [],
       "title": "Mininet"
     },
@@ -8005,7 +8005,7 @@
       "title": "use crate::{AnonError, Result};"
     },
     {
-      "bytes": 4327,
+      "bytes": 4667,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
@@ -8021,6 +8021,7 @@
         "valid",
         "crypto",
         "std",
+        "refused",
         "network",
         "does",
         "expired",
@@ -8028,15 +8029,14 @@
         "budget",
         "failure",
         "string",
+        "protocol",
         "did_mini",
         "identityerror",
-        "mini_crypto",
-        "cryptoerror",
-        "public"
+        "mini_crypto"
       ],
-      "lines": 127,
+      "lines": 134,
       "path": "crates/mini-anon/src/error.rs",
-      "sha256": "5c9110179aefe5a1c7dad66336ebd7fb1c5cfac4bff265fbfee9714812992efa",
+      "sha256": "2f9249dc334c6817e7287ac9bff301abe711eba70939fc96e20988475623f5aa",
       "symbols": [
         {
           "kind": "type",
@@ -8050,57 +8050,57 @@
         },
         {
           "kind": "impl",
-          "line": 66,
+          "line": 71,
           "name": "fmt::Display"
         },
         {
           "kind": "fn",
-          "line": 67,
+          "line": 72,
           "name": "fmt"
         },
         {
           "kind": "impl",
-          "line": 77,
+          "line": 82,
           "name": "AnonError"
         },
         {
           "kind": "fn",
-          "line": 78,
+          "line": 83,
           "name": "label"
         },
         {
           "kind": "impl",
-          "line": 108,
+          "line": 115,
           "name": "std::error::Error"
         },
         {
           "kind": "impl",
-          "line": 110,
+          "line": 117,
           "name": "From<did_mini::IdentityError>"
         },
         {
           "kind": "fn",
-          "line": 111,
+          "line": 118,
           "name": "from"
         },
         {
           "kind": "impl",
-          "line": 116,
+          "line": 123,
           "name": "From<mini_crypto::CryptoError>"
         },
         {
           "kind": "fn",
-          "line": 117,
+          "line": 124,
           "name": "from"
         },
         {
           "kind": "impl",
-          "line": 122,
+          "line": 129,
           "name": "From<std::io::Error>"
         },
         {
           "kind": "fn",
-          "line": 123,
+          "line": 130,
           "name": "from"
         }
       ],
@@ -8384,22 +8384,113 @@
       "title": "use std::collections::{HashMap, HashSet};"
     },
     {
-      "bytes": 2868,
+      "bytes": 4844,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
+        "needle",
+        "path",
+        "out",
+        "new",
+        "dir",
+        "vec",
+        "unwrap",
+        "string",
+        "join",
+        "root",
+        "walk",
+        "offenders",
+        "name",
+        "provider",
+        "std",
+        "env",
+        "contains",
+        "assert_eq",
+        "shell",
+        "profile",
+        "inventory",
+        "sources",
+        "allowed",
+        "socket"
+      ],
+      "lines": 137,
+      "path": "crates/mini-anon/src/inventory.rs",
+      "sha256": "ac3390af67dd244af6d6b67ca23c48c4e56c0c812c00550c8c406c7cfd6cdb97",
+      "symbols": [
+        {
+          "kind": "mod",
+          "line": 13,
+          "name": "tests"
+        },
+        {
+          "kind": "fn",
+          "line": 18,
+          "name": "needle"
+        },
+        {
+          "kind": "fn",
+          "line": 22,
+          "name": "walk"
+        },
+        {
+          "kind": "fn",
+          "line": 40,
+          "name": "sources"
+        },
+        {
+          "kind": "fn",
+          "line": 47,
+          "name": "offenders"
+        },
+        {
+          "kind": "fn",
+          "line": 58,
+          "name": "the_scan_sees_nested_modules"
+        },
+        {
+          "kind": "fn",
+          "line": 73,
+          "name": "only_the_socks_module_dials_a_socket"
+        },
+        {
+          "kind": "fn",
+          "line": 87,
+          "name": "only_the_tor_module_spawns_a_process_and_never_through_a_shell"
+        },
+        {
+          "kind": "fn",
+          "line": 102,
+          "name": "no_network_runtime_or_alternate_transport_dependency_is_declared"
+        },
+        {
+          "kind": "fn",
+          "line": 127,
+          "name": "route_constructors_stay_crate_private"
+        }
+      ],
+      "title": "mod tests {"
+    },
+    {
+      "bytes": 3661,
+      "group": "crate:mini-anon",
+      "headings": [],
+      "keywords": [
+        "tor",
         "persona",
-        "locator",
         "onion",
+        "locator",
+        "service",
+        "error",
         "export",
         "name",
         "profile",
         "proto",
         "here",
-        "tor",
-        "error",
+        "inventory",
+        "socks5",
         "anonymity",
         "route",
+        "process",
         "mini-anon",
         "base32",
         "codec",
@@ -8407,65 +8498,81 @@
         "public",
         "policy",
         "node",
-        "content",
-        "independent",
-        "revealing",
-        "what",
-        "petnames"
+        "content"
       ],
-      "lines": 67,
+      "lines": 84,
       "path": "crates/mini-anon/src/lib.rs",
-      "sha256": "8b5598a79eb3a74c61be04c33421c18ce7dd8378a1248ae9699febee3c2ac1cf",
+      "sha256": "f365be8562e682a243e0df3423448d5e594109d7ab6059c60828b7a6b4cf8b84",
       "symbols": [
         {
           "kind": "mod",
-          "line": 39,
+          "line": 47,
           "name": "base32"
         },
         {
           "kind": "mod",
-          "line": 40,
+          "line": 48,
           "name": "codec"
         },
         {
           "kind": "mod",
-          "line": 41,
+          "line": 49,
           "name": "error"
         },
         {
           "kind": "mod",
-          "line": 43,
+          "line": 51,
           "name": "export"
         },
         {
           "kind": "mod",
-          "line": 44,
+          "line": 52,
           "name": "locator"
         },
         {
           "kind": "mod",
-          "line": 45,
+          "line": 53,
           "name": "name"
         },
         {
           "kind": "mod",
-          "line": 46,
+          "line": 54,
           "name": "onion"
         },
         {
           "kind": "mod",
-          "line": 47,
+          "line": 55,
           "name": "persona"
         },
         {
           "kind": "mod",
-          "line": 48,
+          "line": 56,
           "name": "profile"
         },
         {
           "kind": "mod",
-          "line": 49,
+          "line": 57,
           "name": "proto"
+        },
+        {
+          "kind": "mod",
+          "line": 58,
+          "name": "service"
+        },
+        {
+          "kind": "mod",
+          "line": 59,
+          "name": "tor"
+        },
+        {
+          "kind": "mod",
+          "line": 61,
+          "name": "inventory"
+        },
+        {
+          "kind": "mod",
+          "line": 62,
+          "name": "socks5"
         }
       ],
       "title": "mod base32;"
@@ -10011,6 +10118,482 @@
         }
       ],
       "title": "use did_mini::Did;"
+    },
+    {
+      "bytes": 5453,
+      "group": "crate:mini-anon",
+      "headings": [],
+      "keywords": [
+        "request",
+        "session",
+        "bearer",
+        "anonerror",
+        "publicreadresponse",
+        "err",
+        "ids",
+        "locator",
+        "result",
+        "view",
+        "frame",
+        "bearer_err",
+        "len",
+        "return",
+        "refusal",
+        "budget",
+        "reply",
+        "endpoint",
+        "publicexportview",
+        "reader",
+        "max_requests",
+        "anonymousreadsession",
+        "serve",
+        "publicreadrequest"
+      ],
+      "lines": 148,
+      "path": "crates/mini-anon/src/service.rs",
+      "sha256": "a078869aa1784e9444f3c7473fb6a7d3a83014fef18df45391a3d5aaaa9475c4",
+      "symbols": [
+        {
+          "kind": "fn",
+          "line": 20,
+          "name": "bearer_err"
+        },
+        {
+          "kind": "fn",
+          "line": 26,
+          "name": "serve_one"
+        },
+        {
+          "kind": "fn",
+          "line": 48,
+          "name": "serve_connection"
+        },
+        {
+          "kind": "fn",
+          "line": 66,
+          "name": "exchange"
+        },
+        {
+          "kind": "fn",
+          "line": 79,
+          "name": "session_exchange"
+        },
+        {
+          "kind": "fn",
+          "line": 94,
+          "name": "fetch_verified"
+        },
+        {
+          "kind": "fn",
+          "line": 131,
+          "name": "list_approved"
+        }
+      ],
+      "title": "use mini_bearer::Bearer;"
+    },
+    {
+      "bytes": 9911,
+      "group": "crate:mini-anon",
+      "headings": [],
+      "keywords": [
+        "proxy",
+        "anonerror",
+        "stream",
+        "return",
+        "err",
+        "len",
+        "script",
+        "vec",
+        "read",
+        "password",
+        "std",
+        "const",
+        "head",
+        "socks_version",
+        "write",
+        "host",
+        "result",
+        "timeout",
+        "extend_from_slice",
+        "read_exact",
+        "protocol",
+        "auth",
+        "reply",
+        "self"
+      ],
+      "lines": 283,
+      "path": "crates/mini-anon/src/socks5.rs",
+      "sha256": "b1ba00443dd2f6048ad40ae24b8f24a1f869781a99e999097868d59799cd556a",
+      "symbols": [
+        {
+          "kind": "const",
+          "line": 25,
+          "name": "SOCKS_VERSION"
+        },
+        {
+          "kind": "const",
+          "line": 26,
+          "name": "AUTH_USER_PASS"
+        },
+        {
+          "kind": "const",
+          "line": 27,
+          "name": "CMD_CONNECT"
+        },
+        {
+          "kind": "const",
+          "line": 28,
+          "name": "ATYP_IPV4"
+        },
+        {
+          "kind": "const",
+          "line": 29,
+          "name": "ATYP_DOMAIN"
+        },
+        {
+          "kind": "const",
+          "line": 30,
+          "name": "ATYP_IPV6"
+        },
+        {
+          "kind": "const",
+          "line": 31,
+          "name": "AUTH_USER"
+        },
+        {
+          "kind": "struct",
+          "line": 127,
+          "name": "Script"
+        },
+        {
+          "kind": "impl",
+          "line": 131,
+          "name": "Read"
+        },
+        {
+          "kind": "fn",
+          "line": 132,
+          "name": "read"
+        },
+        {
+          "kind": "impl",
+          "line": 136,
+          "name": "Write"
+        },
+        {
+          "kind": "fn",
+          "line": 137,
+          "name": "write"
+        },
+        {
+          "kind": "fn",
+          "line": 141,
+          "name": "flush"
+        },
+        {
+          "kind": "fn",
+          "line": 146,
+          "name": "script"
+        },
+        {
+          "kind": "fn",
+          "line": 153,
+          "name": "good_reply"
+        },
+        {
+          "kind": "fn",
+          "line": 191,
+          "name": "the_onion_name_is_sent_as_a_domain_never_resolved_locally"
+        },
+        {
+          "kind": "fn",
+          "line": 205,
+          "name": "only_the_username_password_method_is_offered_and_accepted"
+        },
+        {
+          "kind": "fn",
+          "line": 222,
+          "name": "proxy_failure_codes_surface_and_are_never_retried_elsewhere"
+        },
+        {
+          "kind": "fn",
+          "line": 233,
+          "name": "malformed_replies_are_protocol_violations"
+        },
+        {
+          "kind": "fn",
+          "line": 251,
+          "name": "domain_and_ipv6_bound_addresses_are_consumed_exactly"
+        },
+        {
+          "kind": "fn",
+          "line": 262,
+          "name": "oversized_or_empty_inputs_are_refused_before_any_write"
+        },
+        {
+          "kind": "fn",
+          "line": 271,
+          "name": "a_non_loopback_proxy_is_refused_without_connecting"
+        }
+      ],
+      "title": "use std::io::{Read, Write};"
+    },
+    {
+      "bytes": 26316,
+      "group": "crate:mini-anon",
+      "headings": [],
+      "keywords": [
+        "path",
+        "tor",
+        "err",
+        "push_str",
+        "std",
+        "anonerror",
+        "torprocess",
+        "pinned",
+        "result",
+        "malformed",
+        "return",
+        "config",
+        "format",
+        "private_dir",
+        "binary",
+        "directory",
+        "onion",
+        "service",
+        "child",
+        "dir",
+        "hiddenserviceports",
+        "torconfig",
+        "safe_path",
+        "render_torrc"
+      ],
+      "lines": 742,
+      "path": "crates/mini-anon/src/tor.rs",
+      "sha256": "4feba9038e003a633173eee6090d669728b34c657fd7ec34d7abb4d1940a49b3",
+      "symbols": [
+        {
+          "kind": "const",
+          "line": 36,
+          "name": "MAX_CONNECT_TIMEOUT"
+        },
+        {
+          "kind": "struct",
+          "line": 40,
+          "name": "HiddenServicePorts"
+        },
+        {
+          "kind": "struct",
+          "line": 49,
+          "name": "TorConfig"
+        },
+        {
+          "kind": "fn",
+          "line": 62,
+          "name": "safe_path"
+        },
+        {
+          "kind": "fn",
+          "line": 74,
+          "name": "render_torrc"
+        },
+        {
+          "kind": "struct",
+          "line": 104,
+          "name": "TorProcess"
+        },
+        {
+          "kind": "fn",
+          "line": 110,
+          "name": "private_dir"
+        },
+        {
+          "kind": "fn",
+          "line": 131,
+          "name": "private_dir"
+        },
+        {
+          "kind": "impl",
+          "line": 135,
+          "name": "TorProcess"
+        },
+        {
+          "kind": "fn",
+          "line": 137,
+          "name": "spawn"
+        },
+        {
+          "kind": "fn",
+          "line": 164,
+          "name": "socks_addr"
+        },
+        {
+          "kind": "fn",
+          "line": 169,
+          "name": "is_running"
+        },
+        {
+          "kind": "fn",
+          "line": 174,
+          "name": "stop"
+        },
+        {
+          "kind": "fn",
+          "line": 180,
+          "name": "provider"
+        },
+        {
+          "kind": "impl",
+          "line": 185,
+          "name": "Drop"
+        },
+        {
+          "kind": "fn",
+          "line": 186,
+          "name": "drop"
+        },
+        {
+          "kind": "struct",
+          "line": 193,
+          "name": "TorProvider"
+        },
+        {
+          "kind": "impl",
+          "line": 197,
+          "name": "TorProvider"
+        },
+        {
+          "kind": "fn",
+          "line": 199,
+          "name": "new"
+        },
+        {
+          "kind": "impl",
+          "line": 207,
+          "name": "AnonymousConnector"
+        },
+        {
+          "kind": "fn",
+          "line": 208,
+          "name": "connect_public"
+        },
+        {
+          "kind": "mod",
+          "line": 240,
+          "name": "tests"
+        },
+        {
+          "kind": "const",
+          "line": 256,
+          "name": "NET"
+        },
+        {
+          "kind": "const",
+          "line": 257,
+          "name": "NOW"
+        },
+        {
+          "kind": "struct",
+          "line": 259,
+          "name": "One"
+        },
+        {
+          "kind": "impl",
+          "line": 260,
+          "name": "ObjectRead"
+        },
+        {
+          "kind": "fn",
+          "line": 261,
+          "name": "read_object"
+        },
+        {
+          "kind": "struct",
+          "line": 266,
+          "name": "Fixture"
+        },
+        {
+          "kind": "fn",
+          "line": 274,
+          "name": "fixture"
+        },
+        {
+          "kind": "fn",
+          "line": 328,
+          "name": "budget"
+        },
+        {
+          "kind": "fn",
+          "line": 338,
+          "name": "fake_tor"
+        },
+        {
+          "kind": "fn",
+          "line": 358,
+          "name": "a_public_read_round_trips_through_a_socks_proxy_and_is_verified"
+        },
+        {
+          "kind": "fn",
+          "line": 387,
+          "name": "listing_works_and_each_isolation_context_sends_a_different_credential"
+        },
+        {
+          "kind": "fn",
+          "line": 414,
+          "name": "stop_profile_change_or_a_foreign_grant_prevents_any_connection"
+        },
+        {
+          "kind": "fn",
+          "line": 453,
+          "name": "a_reply_with_extra_or_foreign_objects_is_rejected_by_the_reader"
+        },
+        {
+          "kind": "fn",
+          "line": 491,
+          "name": "the_provider_only_accepts_loopback_proxies"
+        },
+        {
+          "kind": "fn",
+          "line": 500,
+          "name": "cfg"
+        },
+        {
+          "kind": "fn",
+          "line": 511,
+          "name": "the_torrc_is_fixed_shape_loopback_only_and_isolated"
+        },
+        {
+          "kind": "fn",
+          "line": 536,
+          "name": "config_injection_and_bad_values_are_refused"
+        },
+        {
+          "kind": "fn",
+          "line": 559,
+          "name": "spawn_checks_the_pinned_digest_runs_without_a_shell_and_kills_on_drop"
+        },
+        {
+          "kind": "fn",
+          "line": 622,
+          "name": "an_open_session_stops_when_the_node_stops_or_the_profile_changes"
+        },
+        {
+          "kind": "fn",
+          "line": 650,
+          "name": "a_stalled_service_cannot_hold_the_session_past_the_operation_deadline"
+        },
+        {
+          "kind": "fn",
+          "line": 690,
+          "name": "the_grants_byte_limit_binds_the_session_not_a_caller_supplied_budget"
+        },
+        {
+          "kind": "fn",
+          "line": 716,
+          "name": "a_locator_that_expired_after_the_grant_was_minted_is_not_dialed"
+        }
+      ],
+      "title": "use std::fs;"
     },
     {
       "bytes": 427,
@@ -120576,7 +121159,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1674827,
+      "bytes": 1679514,
       "group": "docs",
       "headings": [
         {
@@ -120987,8 +121570,8 @@
         "shipped",
         "real",
         "track",
-        "android",
         "founder",
+        "android",
         "beta",
         "gate",
         "slice",
@@ -121000,15 +121583,15 @@
         "design",
         "release",
         "audit",
+        "direction",
         "log",
         "local",
         "roadmap",
-        "closes",
-        "direction"
+        "closes"
       ],
-      "lines": 26951,
+      "lines": 26968,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "4e421708d95eda057405da5bfe6d316106f4129334ef035e4e1206b670a94723",
+      "sha256": "d4dc69103dcaeb2af7a65d4c93bb7e94f4427e92f3180cfdb1d6530dd9a113ef",
       "symbols": [],
       "title": "Decision Log"
     },
@@ -122421,7 +123004,7 @@
       "title": "Mininet social network product contract"
     },
     {
-      "bytes": 221770,
+      "bytes": 222488,
       "group": "docs",
       "headings": [
         {
@@ -122593,6 +123176,11 @@
           "level": 2,
           "line": 3317,
           "text": "Proposed integrated runtime delivery slice"
+        },
+        {
+          "level": 3,
+          "line": 3335,
+          "text": "`mini-anon` Tor provider (D-0568)"
         }
       ],
       "keywords": [
@@ -122621,9 +123209,9 @@
         "development",
         "gates"
       ],
-      "lines": 3334,
+      "lines": 3346,
       "path": "docs/STATUS.md",
-      "sha256": "8c43c3261c566579dd1009a9b7dd24af9c9ba7efd8e48ec046fa5e07963cd016",
+      "sha256": "6315b1162ac81da22cbda505489b0844d4dd36776804f4e44b6aef0c0325ca16",
       "symbols": [],
       "title": "Implementation status"
     },

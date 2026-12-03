@@ -61,6 +61,11 @@ pub enum AnonError {
     Object(String),
     /// Local I/O failure.
     Io(String),
+    /// The anonymity provider refused or failed the connection (SOCKS reply
+    /// code). Never retried over another route.
+    Proxy(u8),
+    /// The provider or peer broke the expected protocol.
+    Protocol,
 }
 
 impl fmt::Display for AnonError {
@@ -101,6 +106,8 @@ impl AnonError {
             Self::Crypto(_) => "crypto error",
             Self::Object(_) => "object error",
             Self::Io(_) => "i/o error",
+            Self::Proxy(_) => "anonymity provider refused the connection",
+            Self::Protocol => "protocol violation",
         }
     }
 }

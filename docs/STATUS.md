@@ -3331,3 +3331,15 @@ restart-safe receipts and feed events. All desktop follow call sites use this
 path rather than renderer unlocking/sequencing. New signatures require explicit
 core unlock; duplicate receipts remain readable while locked. Other social/media
 mutators still need migration; this is not a whole-product readiness claim.
+
+### `mini-anon` Tor provider (D-0568)
+
+Adds a loopback SOCKS5 domain-CONNECT client (onion name never resolved locally,
+username/password carries only a random isolation token), a fixed-shape torrc
+generator, a shell-free supervised `tor` process with a pinned BLAKE3 binary
+digest and a private state directory, the only `AnonymousConnector` (re-checks
+the broker and the grant/locator match before dialing), public-read framing over
+`mini-bearer`, and a test-time egress inventory guard. 79 `mini-anon` tests, all
+against an in-process fake SOCKS proxy. **No live Tor test was run**; OS egress
+rules, per-OS vaults/URI handlers and the browser adapter are not built; no
+anonymity is claimed and nothing is audited.
