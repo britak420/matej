@@ -425,6 +425,20 @@ fn a_relative_state_dir_works_and_an_oversized_contact_file_is_refused() {
     let _ = std::fs::remove_dir_all(&s.dir);
 }
 
+/// Run the offline owner tool; returns its stdout.
+fn owner_tool(args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_mini-anon-owner"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "owner tool failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 /// What a browser's `encodeURIComponent` produces.
 fn encode_component(s: &str) -> String {
     s.bytes()
@@ -497,8 +511,9 @@ fn two_real_nodes_publish_and_read_content_end_to_end_over_a_stand_in_socks_path
     use std::sync::atomic::{AtomicBool, Ordering};
     let _serial = serial();
 
-    // Publisher: owner mode signs a post and a locator for the onion address
-    // its (stand-in) Tor "created".
+    // Publisher: the offline tool makes the persona; the node gets only the
+    // publisher-level signer file, and signs a post and a locator for the
+    // onion address its (stand-in) Tor "created".
     let host = mini_anon::OnionV3Endpoint::from_public_key([4; 32], 80)
         .unwrap()
         .hostname();
@@ -507,11 +522,22 @@ fn two_real_nodes_publish_and_read_content_end_to_end_over_a_stand_in_socks_path
     );
     let a = setup("e2e-pub", &script);
     let locator = a.dir.join("locator.bin");
+    let root = a.dir.join("cold/root.secret");
+    let signer = a.dir.join("hot/signer.secret");
+    let created = owner_tool(&[
+        "create",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    assert!(created.contains("persona: mininet://"), "{created}");
     let mut publisher = spawn(
         &a,
         &[
             "--enable-anonymous",
-            "--owner",
+            "--signer",
+            signer.to_str().unwrap(),
             "--post",
             "hello <b>world</b> & friends",
             "--write-locator",
@@ -529,19 +555,19 @@ fn two_real_nodes_publish_and_read_content_end_to_end_over_a_stand_in_socks_path
     };
     let (persona_link, post_link) = (find("persona"), find("post"));
     assert!(locator.exists(), "the locator file is written");
-    // The persona file exists and is in an owner-only directory.
-    let secret = a.dir.join("state/owner/persona.secret");
-    assert!(secret.exists());
-    assert_eq!(
-        std::fs::metadata(secret.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
+    // The node's state holds no root secret: only the cold directory does.
+    assert!(!a.dir.join("state/owner").exists());
+    assert_ne!(
+        std::fs::read(&root).unwrap(),
+        std::fs::read(&signer).unwrap(),
+        "the signer file is not the root file"
+    );
+    assert!(
+        a.dir.join("state/published/approvals.log").exists(),
+        "approved posts are durable"
     );
 
-    // Reader: key-free (no --owner), pointed at the publisher's service port
+    // Reader: key-free (no --signer), pointed at the publisher's service port
     // through a SOCKS stand-in, with the publisher's locator as its contact.
     let b = setup("e2e-read", "#!/bin/sh\nexec sleep 60\n");
     let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -581,6 +607,48 @@ fn two_real_nodes_publish_and_read_content_end_to_end_over_a_stand_in_socks_path
     let after = (reader_session.command)(&format!("op=read&link={}", encode_component(&post_link)));
     assert!(!after.starts_with("HTTP/1.1 200"), "{after}");
 
+    // Restart the publisher *without* --post: the same object, with the same
+    // id, is served again from the durable store.
+    let mut again = spawn(
+        &a,
+        &["--enable-anonymous", "--signer", signer.to_str().unwrap()],
+    );
+    let again_session = login(&mut again);
+    let again_post: Vec<&String> = again_session
+        .info
+        .iter()
+        .filter(|(k, _)| k == "post")
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(
+        again_post,
+        vec![&post_link],
+        "restart must keep the same id"
+    );
+    assert!((again_session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut again).success());
+
+    // Withdraw it: gone now, and still gone after another restart, with no
+    // key needed to withdraw or to serve what remains.
+    let post_id = post_link.rsplit('/').next().unwrap().to_string();
+    let mut withdrawn = spawn(&a, &["--enable-anonymous", "--withdraw", &post_id]);
+    let w = login(&mut withdrawn);
+    assert!(w.info.iter().all(|(k, _)| k != "post"), "{:?}", w.info);
+    assert!((w.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut withdrawn).success());
+    let mut third = spawn(
+        &a,
+        &["--enable-anonymous", "--signer", signer.to_str().unwrap()],
+    );
+    let t = login(&mut third);
+    assert!(
+        t.info.iter().all(|(k, _)| k != "post"),
+        "must not resurrect: {:?}",
+        t.info
+    );
+    assert!((t.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut third).success());
+
     assert!((reader_session.command)("op=stop").contains("\"stopped\":true"));
     assert!(wait_exit(&mut reader).success());
     stop.store(true, Ordering::SeqCst);
@@ -594,9 +662,14 @@ fn owner_options_are_validated_and_a_reader_never_creates_keys() {
     let _serial = serial();
     let s = setup("owner-args", "#!/bin/sh\nexec sleep 60\n");
     for extra in [
-        &["--post", "x"][..],                          // needs --owner
-        &["--write-locator", "/tmp/x"][..],            // needs --owner
-        &["--owner", "--write-locator", "/tmp/x"][..], // needs --enable-anonymous
+        &["--post", "x"][..],               // needs --signer
+        &["--write-locator", "/tmp/x"][..], // needs --signer
+        &[
+            "--signer",
+            "/nonexistent/signer",
+            "--write-locator",
+            "/tmp/x",
+        ][..], // needs --enable-anonymous
     ] {
         let mut child = spawn(&s, extra);
         let status = wait_exit(&mut child);
@@ -604,5 +677,149 @@ fn owner_options_are_validated_and_a_reader_never_creates_keys() {
         assert!(stderr_of(&mut child).contains("need"), "{extra:?}");
     }
     assert!(!s.dir.join("state/owner").exists());
+    // A missing signer file is an error, never a new identity.
+    let mut missing = spawn(
+        &s,
+        &["--signer", s.dir.join("nope/signer").to_str().unwrap()],
+    );
+    assert!(!wait_exit(&mut missing).success());
+    assert!(!s.dir.join("nope").exists());
     let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+#[test]
+fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _serial = serial();
+    let host = mini_anon::OnionV3Endpoint::from_public_key([4; 32], 80)
+        .unwrap()
+        .hostname();
+    let script = format!(
+        "#!/bin/sh\nd=$(dirname \"$2\")\nmkdir -p \"$d/hidden-service\"\necho '{host}' > \"$d/hidden-service/hostname\"\nexec sleep 60\n"
+    );
+    let a = setup("recover-pub", &script);
+    let (root, signer) = (
+        a.dir.join("cold/root.secret"),
+        a.dir.join("hot/signer.secret"),
+    );
+    owner_tool(&[
+        "create",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+
+    // Era one: the first publisher signs a post.
+    let mut first = spawn(
+        &a,
+        &[
+            "--enable-anonymous",
+            "--signer",
+            signer.to_str().unwrap(),
+            "--post",
+            "from the first publisher",
+        ],
+    );
+    let s1 = login(&mut first);
+    let old_link = s1.info.iter().find(|(k, _)| k == "post").unwrap().1.clone();
+    assert!((s1.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut first).success());
+
+    // The publisher is replaced offline; the old post is endorsed by the root.
+    let out = owner_tool(&[
+        "replace-publisher",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    let retired = out
+        .lines()
+        .find_map(|l| l.strip_prefix("retired: "))
+        .unwrap()
+        .to_string();
+    let old_id = old_link.rsplit('/').next().unwrap();
+    let endorsement = a.dir.join("endorse.bin");
+    owner_tool(&[
+        "endorse",
+        "--root",
+        root.to_str().unwrap(),
+        "--publisher",
+        &retired,
+        "--object",
+        old_id,
+        "--out",
+        endorsement.to_str().unwrap(),
+    ]);
+
+    // Era two: the new publisher signs a new post and a new locator; the old
+    // post is still in the durable store and is still served.
+    let locator = a.dir.join("locator.bin");
+    let mut second = spawn(
+        &a,
+        &[
+            "--enable-anonymous",
+            "--signer",
+            signer.to_str().unwrap(),
+            "--post",
+            "from the second publisher",
+            "--write-locator",
+            locator.to_str().unwrap(),
+        ],
+    );
+    let s2 = login(&mut second);
+    let posts: Vec<String> = s2
+        .info
+        .iter()
+        .filter(|(k, _)| k == "post")
+        .map(|(_, v)| v.clone())
+        .collect();
+    assert_eq!(posts.len(), 2, "{:?}", s2.info);
+    let new_link = posts.iter().find(|p| **p != old_link).unwrap().clone();
+
+    let read_with = |name: &str, extra: &[&str]| -> (String, String) {
+        let b = setup(name, "#!/bin/sh\nexec sleep 60\n");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let fwd = {
+            let l = b.socks.try_clone().unwrap();
+            let (target, stop) = (s2.service.unwrap(), stop.clone());
+            std::thread::spawn(move || forward_socks(l, target, stop))
+        };
+        let mut args = vec!["--enable-anonymous", "--contact", locator.to_str().unwrap()];
+        args.extend_from_slice(extra);
+        let mut reader = spawn(&b, &args);
+        let rs = login(&mut reader);
+        let read = |link: &str| (rs.command)(&format!("op=read&link={}", encode_component(link)));
+        let (old, new) = (read(&old_link), read(&new_link));
+        assert!((rs.command)("op=stop").contains("\"stopped\":true"));
+        assert!(wait_exit(&mut reader).success());
+        stop.store(true, Ordering::SeqCst);
+        fwd.join().unwrap();
+        let _ = std::fs::remove_dir_all(&b.dir);
+        (old, new)
+    };
+
+    // Without the endorsement: new content shows, old content does not.
+    let (old, new) = read_with("recover-r1", &[]);
+    assert!(
+        new.starts_with("HTTP/1.1 200") && new.contains("from the second publisher"),
+        "{new}"
+    );
+    assert!(!old.starts_with("HTTP/1.1 200"), "{old}");
+    // With it: the old content shows, marked as a retired publisher's.
+    let (old, new) = read_with(
+        "recover-r2",
+        &["--retirement", endorsement.to_str().unwrap()],
+    );
+    assert!(new.starts_with("HTTP/1.1 200"), "{new}");
+    assert!(old.starts_with("HTTP/1.1 200"), "{old}");
+    assert!(
+        old.contains("from the first publisher") && old.contains("retired publisher"),
+        "{old}"
+    );
+
+    assert!((s2.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut second).success());
+    let _ = std::fs::remove_dir_all(&a.dir);
 }

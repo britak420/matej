@@ -443,9 +443,12 @@ impl<C: AnonymousConnector> AnonNode<C> {
         let mut inner = self.inner();
         let contact = inner.contacts.get_mut(&key).ok_or(AnonError::NotApproved)?;
         manifest.verify_root(&contact.persona_kel)?;
+        // The device must be one this persona's own history shows as delegated
+        // and then revoked; a device that was never theirs, or is still the
+        // active delegate, is refused.
         if publisher_kel.did() != manifest.publisher
             || manifest.publisher == contact.locator.locator().delegate
-            || verify_delegation(&contact.persona_kel, publisher_kel).is_ok()
+            || !crate::persona::was_delegated_then_revoked(&contact.persona_kel, publisher_kel)
         {
             return Err(AnonError::CapabilityDenied);
         }

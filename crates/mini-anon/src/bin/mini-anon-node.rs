@@ -10,12 +10,15 @@
 //! hidden service, no public listener. Enabling anonymous networking starts
 //! Tor, waits for its SOCKS port, and stops the whole node if Tor later exits.
 //!
-//! Key-free by default: without `--owner` the process holds no persona keys
-//! and can only read. With `--owner` it opens (or creates) the owner persona
-//! under the state directory and can sign `--post` texts (published as the
-//! approved export) and, with `--write-locator`, a service locator for the
-//! onion address Tor created. The persona file is **plaintext seeds in an
-//! owner-only directory**, a development store, not a vault.
+//! Key-free by default. With `--signer FILE` the process holds the persona's
+//! **publisher** device keys (never the root: that stays with the offline
+//! `mini-anon-owner` tool) and can sign `--post` texts and, with
+//! `--write-locator`, a service locator for the onion address Tor created.
+//! Approved posts are kept in `STATE/published` (signed objects plus an
+//! append-only approval log), so a restart serves the same objects with the
+//! same ids; `--withdraw ID` removes one for good (it can never be approved
+//! again). The signer file is **plaintext seeds in an owner-only directory**,
+//! a development store, not a vault.
 //!
 //! What it does not do (see D-0570): no live-Tor test, no OS egress rules,
 //! contacts load only at start, no vault or URI handlers, and it makes no
@@ -30,7 +33,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mini_anon::adapter::{serve_loopback, Adapter};
-use mini_anon::owner::{OwnerAuthority, PersonaAuthority, PublicLocatorRequest, PublicPostRequest};
+use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicLocatorRequest, PublicPostRequest};
+use mini_anon::publication::PublicationStore;
+use mini_anon::RetirementBundle;
 use mini_anon::{
     serve_public, AnonNode, HiddenServicePorts, LocatorBundle, MininetLink, NetworkProfile,
     OnionV3Endpoint, PersonaLabel, ReadBudget, TorConfig, TorProcess, TorProvider,
@@ -70,11 +75,12 @@ struct Args {
     contacts: Vec<PathBuf>,
     enable_anonymous: bool,
     ready_timeout: Duration,
-    /// Hold the owner's persona keys here (a file under the state directory)
-    /// so this process can sign posts and a locator. Without it the node is
-    /// key-free and can only read.
-    owner: bool,
+    /// The publisher-only signer file, if this process may sign posts and a
+    /// locator. Without it the node holds no keys.
+    signer: Option<PathBuf>,
     posts: Vec<String>,
+    withdraw: Vec<String>,
+    retirements: Vec<PathBuf>,
     write_locator: Option<PathBuf>,
 }
 
@@ -118,7 +124,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut contacts = Vec::new();
     let mut enable = false;
     let mut ready_ms = 60_000u64;
-    let (mut owner, mut posts, mut write_locator) = (false, Vec::new(), None);
+    let (mut signer, mut posts, mut write_locator) = (None, Vec::new(), None);
+    let (mut withdraw, mut retirements) = (Vec::new(), Vec::new());
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -137,15 +144,17 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 ready_ms = value()?.parse::<u64>().map_err(|e| e.to_string())?
             }
             "--enable-anonymous" => enable = true,
-            "--owner" => owner = true,
+            "--signer" => signer = Some(absolute(&value()?)?),
+            "--withdraw" => withdraw.push(value()?),
+            "--retirement" => retirements.push(PathBuf::from(value()?)),
             "--post" => posts.push(value()?),
             "--write-locator" => write_locator = Some(absolute(&value()?)?),
             other => return Err(format!("unknown option {other}")),
         }
     }
     let need = |name: &str| format!("missing required option {name}");
-    if (!posts.is_empty() || write_locator.is_some()) && !owner {
-        return Err("--post and --write-locator need --owner".into());
+    if (!posts.is_empty() || write_locator.is_some()) && signer.is_none() {
+        return Err("--post and --write-locator need --signer".into());
     }
     if write_locator.is_some() && !enable {
         return Err(
@@ -166,8 +175,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
         contacts,
         enable_anonymous: enable,
         ready_timeout: Duration::from_millis(ready_ms),
-        owner,
+        signer,
         posts,
+        withdraw,
+        retirements,
         write_locator,
     })
 }
@@ -237,20 +248,47 @@ fn run(args: Args) -> Result<(), String> {
         node.add_contact(&bundle)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
-    // Owner mode is the only place keys exist in this process. The authority
-    // is handed to nothing but the two owner steps below; the node and the
-    // browser adapter never see it.
-    let authority = if args.owner {
-        Some(
-            PersonaAuthority::open(&args.state_dir.join("owner/persona.secret"), true)
-                .map_err(|e| format!("owner persona: {e}"))?,
-        )
-    } else {
-        None
+    for path in &args.retirements {
+        let bytes = read_bundle(path)?;
+        let bundle = RetirementBundle::from_bytes(&bytes).map_err(|e| e.to_string())?;
+        node.add_retirement(bundle.manifest, &bundle.publisher_kel)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    // Publication is durable: approved objects and the approval log live in
+    // the state directory, so a restart serves the same objects with the same
+    // ids, and a withdrawn id stays withdrawn.
+    let store = PublicationStore::open(&args.state_dir.join("published"))
+        .map_err(|e| format!("publication store: {e}"))?;
+    for id in &args.withdraw {
+        let id = mini_anon::ObjectId::parse(id).map_err(|e| format!("--withdraw {id}: {e}"))?;
+        store.withdraw(&id).map_err(|e| e.to_string())?;
+    }
+    // The signer is the only place keys exist in this process, and only the
+    // publisher's. It is used by the two steps below and nothing else; the
+    // node and the browser adapter never see it.
+    let signer = match &args.signer {
+        Some(path) => Some(OnlineSigner::open(path).map_err(|e| format!("signer: {e}"))?),
+        None => None,
     };
-    if let Some(authority) = &authority {
-        let persona = authority.persona();
-        let label = PersonaLabel::from_did(&persona).map_err(|e| e.to_string())?;
+    if let Some(signer) = &signer {
+        for text in &args.posts {
+            let post = signer
+                .compose_public_post(PublicPostRequest {
+                    text: text.clone(),
+                    timestamp_ms: now_ms(),
+                })
+                .map_err(|e| e.to_string())?;
+            store.approve(&post).map_err(|e| e.to_string())?;
+        }
+    }
+    let approved = store.load_approved().map_err(|e| e.to_string())?;
+    let persona = match (&signer, approved.first()) {
+        (Some(s), _) => Some(s.persona()),
+        (None, Some(o)) => Some(o.author_human.clone()),
+        (None, None) => None,
+    };
+    if let Some(persona) = &persona {
+        let label = PersonaLabel::from_did(persona).map_err(|e| e.to_string())?;
         println!(
             "persona: {}",
             MininetLink {
@@ -259,27 +297,19 @@ fn run(args: Args) -> Result<(), String> {
             }
             .to_link()
         );
-        let mut approved = Vec::new();
-        for text in &args.posts {
-            let post = authority
-                .compose_public_post(PublicPostRequest {
-                    text: text.clone(),
-                    timestamp_ms: now_ms(),
-                })
-                .map_err(|e| e.to_string())?;
+        for o in &approved {
             println!(
                 "post: {}",
                 MininetLink {
                     persona: label.clone(),
-                    object: Some(post.id().clone())
+                    object: Some(o.id().clone())
                 }
                 .to_link()
             );
-            approved.push(post);
         }
-        // The owner's explicit approval list is exactly what was just signed.
+        // The owner's explicit, durable approval list is exactly what is served.
         if !approved.is_empty() {
-            node.replace_published(&persona, approved, PUBLISH_TTL_MS)
+            node.replace_published(persona, approved, PUBLISH_TTL_MS)
                 .map_err(|e| e.to_string())?;
         }
     }
@@ -319,7 +349,7 @@ fn run(args: Args) -> Result<(), String> {
         // The onion address is whatever Tor created: read it from the helper,
         // never from the command line, then let the owner's authority sign a
         // locator for it.
-        if let (Some(authority), Some(path)) = (&authority, &args.write_locator) {
+        if let (Some(authority), Some(path)) = (&signer, &args.write_locator) {
             let host = wait_hostname(
                 &args.state_dir.join("tor/hidden-service/hostname"),
                 args.ready_timeout,
@@ -331,7 +361,6 @@ fn run(args: Args) -> Result<(), String> {
                 .issue_public_locator(PublicLocatorRequest {
                     network_id: args.network_id,
                     endpoint,
-                    sequence: now,
                     issued_at_ms: now,
                     expires_at_ms: now + PUBLISH_TTL_MS,
                 })
@@ -408,7 +437,7 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "mini-anon-node --state-dir DIR --tor-bin PATH --tor-blake3 HEX64 --network-id HEX64 \
-             --socks-port N --service-port N --ui-port N [--contact FILE]... [--owner [--post TEXT]... [--write-locator FILE]] [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
+             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
              Starts offline unless --enable-anonymous. Prints a single-use launch URL. No anonymity \
              is claimed; unaudited; no live-Tor test."
         );

@@ -49,6 +49,8 @@ pub enum AnonError {
     /// The object is not part of the approved public set (or does not exist:
     /// the two are indistinguishable on purpose).
     NotApproved,
+    /// The owner withdrew this object; it cannot be approved again.
+    Withdrawn,
     /// A per-operation budget was exhausted.
     Budget,
     /// The owner policy generation changed or the export grant expired.
@@ -99,6 +101,7 @@ impl AnonError {
             Self::SequenceConflict => "conflicting record at the same sequence",
             Self::ProfileDenied => "network profile does not allow this",
             Self::Stopped => "node is stopped",
+            Self::Withdrawn => "object was withdrawn and cannot be approved again",
             Self::NotApproved => "not approved for public reading",
             Self::Budget => "operation budget exhausted",
             Self::GrantInvalid => "export grant is no longer valid",

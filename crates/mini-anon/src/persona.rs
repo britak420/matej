@@ -80,26 +80,63 @@ const SECRETS_MAGIC: &[u8] = b"mini-anon/persona-secrets/v1\0";
 const MAX_SECRETS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_KEL_BYTES: usize = 512 * 1024;
 
+fn write_keys(w: &mut Writer, keys: &[SigningKey]) -> Result<()> {
+    w.u8(u8::try_from(keys.len()).map_err(|_| AnonError::LimitExceeded)?);
+    for k in keys {
+        w.raw(&k.to_seed_bytes());
+    }
+    Ok(())
+}
+
+fn read_keys(r: &mut Reader<'_>) -> Result<Vec<SigningKey>> {
+    let n = r.u8()? as usize;
+    if n > did_mini::MAX_KEYS {
+        return Err(AnonError::LimitExceeded);
+    }
+    (0..n)
+        .map(|_| {
+            let seed: [u8; 32] = r.take(32)?.try_into().map_err(|_| AnonError::Malformed)?;
+            Ok(SigningKey::from_seed(&seed))
+        })
+        .collect()
+}
+
+/// Whether the persona root's own key history shows that `device` was
+/// delegated and later revoked, and the device's history names this root as
+/// its delegator. A device that was *never* delegated (or whose delegation is
+/// still active) does not qualify as a retired publisher.
+pub fn was_delegated_then_revoked(root: &Kel, device: &Kel) -> bool {
+    use did_mini::Seal;
+    if root.verify().is_err() || device.verify().is_err() || root.delegator().is_some() {
+        return false;
+    }
+    let names_root = device.delegator().is_some_and(|d| d.scid() == root.scid());
+    if !names_root {
+        return false;
+    }
+    let me = device.did();
+    let mut delegated = false;
+    let mut revoked_after = false;
+    for seal in root.seals() {
+        match seal {
+            Seal::Delegate { device: d, .. } if d == me.as_str() => {
+                delegated = true;
+                revoked_after = false;
+            }
+            Seal::Revoke { device: d } if d == me.as_str() && delegated => revoked_after = true,
+            _ => {}
+        }
+    }
+    delegated && revoked_after && did_mini::verify_delegation(root, device).is_err()
+}
+
 impl PersonaSecrets {
     fn write_keys(w: &mut Writer, keys: &[SigningKey]) -> Result<()> {
-        w.u8(u8::try_from(keys.len()).map_err(|_| AnonError::LimitExceeded)?);
-        for k in keys {
-            w.raw(&k.to_seed_bytes());
-        }
-        Ok(())
+        write_keys(w, keys)
     }
 
     fn read_keys(r: &mut Reader<'_>) -> Result<Vec<SigningKey>> {
-        let n = r.u8()? as usize;
-        if n > did_mini::MAX_KEYS {
-            return Err(AnonError::LimitExceeded);
-        }
-        (0..n)
-            .map(|_| {
-                let seed: [u8; 32] = r.take(32)?.try_into().map_err(|_| AnonError::Malformed)?;
-                Ok(SigningKey::from_seed(&seed))
-            })
-            .collect()
+        read_keys(r)
     }
 
     /// Canonical bytes of the secrets. **Plaintext key seeds**: the caller
@@ -309,10 +346,10 @@ impl Persona {
         let mut retired = Vec::new();
         for bytes in &secrets.retired_publisher_kels {
             let kel = Kel::from_bytes(bytes)?;
-            kel.verify()?;
-            // A retired history must really be revoked: an *active* device
-            // cannot be hidden here, and a foreign device cannot be added.
-            if did_mini::verify_delegation(&root.kel(), &kel).is_ok() {
+            // A retired history must be one the root's own history shows as
+            // delegated and then revoked: an active device cannot be hidden
+            // here, and a device that was never this persona's cannot be added.
+            if !was_delegated_then_revoked(&root.kel(), &kel) {
                 return Err(AnonError::CapabilityDenied);
             }
             retired.push(kel);
@@ -504,6 +541,195 @@ impl RetirementManifest {
     }
 }
 
+const SIGNER_MAGIC: &[u8] = b"mini-anon/signer-secrets/v1\0";
+
+/// What the **online** publishing process holds: the publisher device's keys
+/// and the persona's *public* key histories. No persona-root secret is in it,
+/// so a compromise of the internet-facing process cannot rotate, recover or
+/// re-delegate the persona; at worst it can sign SIGN|POST content until the
+/// offline root revokes it.
+pub struct SignerSecrets {
+    /// The persona root's public KEL (no secrets).
+    pub root_kel: Vec<u8>,
+    /// Publisher-device KEL bytes.
+    pub publisher_kel: Vec<u8>,
+    /// Publisher current signing keys.
+    pub publisher_current: Vec<SigningKey>,
+    /// Publisher next keys.
+    pub publisher_next: Vec<SigningKey>,
+    /// Retired publishers' public key histories.
+    pub retired_publisher_kels: Vec<Vec<u8>>,
+}
+
+impl core::fmt::Debug for SignerSecrets {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SignerSecrets(..)")
+    }
+}
+
+impl SignerSecrets {
+    /// Canonical bytes. **Plaintext publisher seeds**: owner-only storage.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut w = Writer::new();
+        w.raw(SIGNER_MAGIC);
+        w.bytes(&self.root_kel)?;
+        w.bytes(&self.publisher_kel)?;
+        write_keys(&mut w, &self.publisher_current)?;
+        write_keys(&mut w, &self.publisher_next)?;
+        w.u8(u8::try_from(self.retired_publisher_kels.len())
+            .map_err(|_| AnonError::LimitExceeded)?);
+        for k in &self.retired_publisher_kels {
+            w.bytes(k)?;
+        }
+        Ok(w.finish())
+    }
+
+    /// Decode, refusing anything oversized, truncated or with trailing bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_SECRETS_BYTES {
+            return Err(AnonError::LimitExceeded);
+        }
+        let mut r = Reader::new(bytes);
+        if r.take(SIGNER_MAGIC.len())? != SIGNER_MAGIC {
+            return Err(AnonError::Malformed);
+        }
+        let root_kel = r.bytes(MAX_KEL_BYTES)?.to_vec();
+        let publisher_kel = r.bytes(MAX_KEL_BYTES)?.to_vec();
+        let publisher_current = read_keys(&mut r)?;
+        let publisher_next = read_keys(&mut r)?;
+        let n = r.u8()? as usize;
+        if n > MAX_RETIRED_PUBLISHERS {
+            return Err(AnonError::LimitExceeded);
+        }
+        let mut retired_publisher_kels = Vec::with_capacity(n);
+        for _ in 0..n {
+            retired_publisher_kels.push(r.bytes(MAX_KEL_BYTES)?.to_vec());
+        }
+        if !r.finished() {
+            return Err(AnonError::TrailingBytes);
+        }
+        Ok(Self {
+            root_kel,
+            publisher_kel,
+            publisher_current,
+            publisher_next,
+            retired_publisher_kels,
+        })
+    }
+
+    /// Restore the publisher controller, checking it against the persona's
+    /// public history: it must be delegated by exactly this root with exactly
+    /// SIGN|POST, and every retired history must be one the root shows as
+    /// delegated and then revoked. Returns `(root KEL, publisher)`.
+    pub fn restore(self) -> Result<(Kel, Controller, Vec<Kel>)> {
+        let root_kel = Kel::from_bytes(&self.root_kel)?;
+        root_kel.verify()?;
+        let publisher_kel = Kel::from_bytes(&self.publisher_kel)?;
+        let publisher =
+            Controller::restore(&publisher_kel, self.publisher_current, self.publisher_next)?;
+        let delegated = did_mini::verify_delegation(&root_kel, &publisher.kel())?;
+        if delegated != Capabilities::SIGN.with(Capabilities::POST) {
+            return Err(AnonError::CapabilityDenied);
+        }
+        if self.retired_publisher_kels.len() > MAX_RETIRED_PUBLISHERS {
+            return Err(AnonError::LimitExceeded);
+        }
+        let mut retired = Vec::new();
+        for bytes in &self.retired_publisher_kels {
+            let kel = Kel::from_bytes(bytes)?;
+            if !was_delegated_then_revoked(&root_kel, &kel) {
+                return Err(AnonError::CapabilityDenied);
+            }
+            retired.push(kel);
+        }
+        Ok((root_kel, publisher, retired))
+    }
+}
+
+impl Persona {
+    /// The secrets the online publishing process may hold: the current
+    /// publisher and public histories, never a root secret. Errors for a
+    /// root-only persona (it has nobody to sign as).
+    pub fn signer_secrets(&self) -> Result<SignerSecrets> {
+        let publisher = self.publisher.as_ref().ok_or(AnonError::CapabilityDenied)?;
+        let (publisher_current, publisher_next) =
+            publisher.export_current_and_next_keys_for_storage();
+        Ok(SignerSecrets {
+            root_kel: self.root.kel().to_bytes(),
+            publisher_kel: publisher.kel().to_bytes(),
+            publisher_current,
+            publisher_next,
+            retired_publisher_kels: self.retired.iter().map(Kel::to_bytes).collect(),
+        })
+    }
+}
+
+const RETIREMENT_BUNDLE_MAGIC: &[u8] = b"mini-anon/retirement-bundle/v1\0";
+
+/// A retirement manifest together with the retired publisher's public key
+/// history, as one file a reader can load.
+#[derive(Debug, Clone)]
+pub struct RetirementBundle {
+    /// The root-signed manifest.
+    pub manifest: RetirementManifest,
+    /// The retired publisher's KEL.
+    pub publisher_kel: Kel,
+}
+
+impl RetirementBundle {
+    /// Canonical bytes.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let mut w = Writer::new();
+        w.raw(RETIREMENT_BUNDLE_MAGIC);
+        w.bytes(&self.manifest.to_bytes()?)?;
+        w.bytes(&self.publisher_kel.to_bytes())?;
+        Ok(w.finish())
+    }
+
+    /// Strict decoding.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() > MAX_MANIFEST_BYTES + MAX_KEL_BYTES + 1024 {
+            return Err(AnonError::LimitExceeded);
+        }
+        let mut r = Reader::new(bytes);
+        if r.take(RETIREMENT_BUNDLE_MAGIC.len())? != RETIREMENT_BUNDLE_MAGIC {
+            return Err(AnonError::Malformed);
+        }
+        let manifest = RetirementManifest::from_bytes(r.bytes(MAX_MANIFEST_BYTES)?)?;
+        let publisher_kel = Kel::from_bytes(r.bytes(MAX_KEL_BYTES)?)?;
+        if !r.finished() {
+            return Err(AnonError::TrailingBytes);
+        }
+        Ok(Self {
+            manifest,
+            publisher_kel,
+        })
+    }
+}
+
+impl Persona {
+    /// A shippable bundle for readers: the root's endorsement of `objects`
+    /// from a retired publisher, plus that publisher's public history.
+    pub fn retirement_bundle(
+        &self,
+        publisher: &Did,
+        objects: &[ObjectId],
+        issued_at_ms: u64,
+    ) -> Result<RetirementBundle> {
+        let manifest = self.endorse_retired_content(publisher, objects, issued_at_ms)?;
+        let publisher_kel = self
+            .retired
+            .iter()
+            .find(|k| k.did() == *publisher)
+            .cloned()
+            .ok_or(AnonError::CapabilityDenied)?;
+        Ok(RetirementBundle {
+            manifest,
+            publisher_kel,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,6 +878,48 @@ mod tests {
         extra.push(0);
         assert!(PersonaSecrets::from_bytes(&extra).is_err());
         assert!(PersonaSecrets::from_bytes(b"nonsense").is_err());
+    }
+
+    #[test]
+    fn only_a_device_the_root_delegated_and_then_revoked_counts_as_retired() {
+        let mut p = Persona::create().unwrap();
+        let old = p.publisher_kel().unwrap();
+        p.revoke_publisher().unwrap();
+        assert!(was_delegated_then_revoked(&p.root_kel(), &old));
+
+        // Never delegated: a device that names this root but was never sealed
+        // by it fails the current-delegation check too, yet is not "retired".
+        let stray = Controller::incept_device_single_from_seeds(&p.did(), &[61; 32], &[62; 32])
+            .unwrap()
+            .kel();
+        assert!(did_mini::verify_delegation(&p.root_kel(), &stray).is_err());
+        assert!(!was_delegated_then_revoked(&p.root_kel(), &stray));
+        let mut s = p.export_secrets();
+        s.retired_publisher_kels.push(stray.to_bytes());
+        assert_eq!(
+            Persona::restore(s).unwrap_err(),
+            AnonError::CapabilityDenied
+        );
+
+        // Another persona's retired device is not this persona's.
+        let mut other = Persona::create().unwrap();
+        let theirs = other.publisher_kel().unwrap();
+        other.revoke_publisher().unwrap();
+        assert!(!was_delegated_then_revoked(&p.root_kel(), &theirs));
+        // An active delegate is not retired, and a stale root history (from
+        // before the revocation) cannot show it as revoked.
+        let q = Persona::create().unwrap();
+        assert!(!was_delegated_then_revoked(
+            &q.root_kel(),
+            &q.publisher_kel().unwrap()
+        ));
+        let before = p.root_kel();
+        p.replace_publisher().unwrap();
+        assert!(was_delegated_then_revoked(&before, &old));
+        // Re-delegating the same device after revocation makes it active again
+        // (not retired): covered by verify_delegation succeeding.
+        let active = p.publisher_kel().unwrap();
+        assert!(!was_delegated_then_revoked(&p.root_kel(), &active));
     }
 
     #[test]
