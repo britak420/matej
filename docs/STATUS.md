@@ -3339,7 +3339,7 @@ username/password carries only a random isolation token), a fixed-shape torrc
 generator, a shell-free supervised `tor` process with a pinned BLAKE3 binary
 digest and a private state directory, the only `AnonymousConnector` (re-checks
 the broker and the grant/locator match before dialing), public-read framing over
-`mini-bearer`, and a test-time egress inventory guard. 63 `mini-anon` tests, all
+`mini-bearer`, and a test-time egress inventory guard. 79 `mini-anon` tests, all
 against an in-process fake SOCKS proxy. **No live Tor test was run**; OS egress
 rules, per-OS vaults/URI handlers and the browser adapter are not built; no
 anonymity is claimed and nothing is audited.

@@ -80,13 +80,39 @@ impl Persona {
     pub fn publisher_kel(&self) -> Kel {
         self.publisher.kel()
     }
-    /// The persona root controller (needed to rotate or revoke the publisher).
+    /// The persona root controller, read-only. Mutation goes through the
+    /// narrow methods below.
     pub fn root(&self) -> &Controller {
         &self.root
     }
-    /// The delegated publishing controller. Holds only SIGN|POST.
+    /// The delegated publishing controller. Holds only SIGN|POST while it is
+    /// delegated; after [`Self::revoke_publisher`] it no longer verifies.
     pub fn publisher(&self) -> &Controller {
         &self.publisher
+    }
+
+    /// Rotate the persona root's keys to its pre-committed next set. The
+    /// persona's identifier does not change; the publisher stays delegated.
+    pub fn rotate_root(&mut self) -> Result<()> {
+        self.root.rotate()?;
+        Ok(())
+    }
+
+    /// Rotate the publisher device's own keys (its delegation is unaffected).
+    pub fn rotate_publisher(&mut self) -> Result<()> {
+        self.publisher.rotate()?;
+        Ok(())
+    }
+
+    /// Revoke the publisher (for example after its device is compromised). The
+    /// persona root is unaffected and keeps its identity; a new publisher
+    /// needs a fresh delegation. Content signed earlier stays attributable to
+    /// the persona (historical provenance); new locators or posts from the
+    /// revoked key no longer verify as current.
+    pub fn revoke_publisher(&mut self) -> Result<()> {
+        let device = self.publisher.did();
+        self.root.revoke_device(&device)?;
+        Ok(())
     }
 
     /// Export what is needed to restore later. Store it in a vault.
@@ -114,6 +140,13 @@ impl Persona {
             secrets.publisher_current,
             secrets.publisher_next,
         )?;
+        // Mixed, swapped or over-privileged secrets must not become a persona:
+        // the publisher has to be delegated by exactly this root, with exactly
+        // SIGN|POST and nothing else.
+        let delegated = did_mini::verify_delegation(&root.kel(), &publisher.kel())?;
+        if delegated != Capabilities::SIGN.with(Capabilities::POST) {
+            return Err(crate::AnonError::CapabilityDenied);
+        }
         Ok(Self { root, publisher })
     }
 }
@@ -158,5 +191,59 @@ mod tests {
         assert_eq!(r.did(), did);
         assert_eq!(r.publisher().did(), p.publisher().did());
         assert!(!format!("{:?}", p.export_secrets()).contains("SigningKey"));
+    }
+
+    #[test]
+    fn restore_rejects_a_publisher_from_another_persona_or_with_broader_powers() {
+        let a = Persona::create().unwrap();
+        let b = Persona::create().unwrap();
+        // Root of A with the publisher of B.
+        let (sa, sb) = (a.export_secrets(), b.export_secrets());
+        let mixed = PersonaSecrets {
+            publisher_kel: sb.publisher_kel,
+            publisher_current: sb.publisher_current,
+            publisher_next: sb.publisher_next,
+            ..sa
+        };
+        assert!(Persona::restore(mixed).is_err());
+
+        // A publisher delegated with extra capabilities (PAY) is refused.
+        let mut root = Controller::incept_single_from_seeds(&[41; 32], &[42; 32]).unwrap();
+        let dev =
+            Controller::incept_device_single_from_seeds(&root.did(), &[43; 32], &[44; 32]).unwrap();
+        root.delegate_device(&dev.did(), Capabilities::SIGN.with(Capabilities::PAY))
+            .unwrap();
+        let (rc, rn) = root.export_current_and_next_keys_for_storage();
+        let (dc, dn) = dev.export_current_and_next_keys_for_storage();
+        let broad = PersonaSecrets {
+            root_kel: root.kel().to_bytes(),
+            root_current: rc,
+            root_next: rn,
+            publisher_kel: dev.kel().to_bytes(),
+            publisher_current: dc,
+            publisher_next: dn,
+        };
+        assert_eq!(
+            Persona::restore(broad).unwrap_err(),
+            crate::AnonError::CapabilityDenied
+        );
+    }
+
+    #[test]
+    fn a_compromised_publisher_can_be_revoked_and_keys_can_rotate() {
+        let mut p = Persona::create().unwrap();
+        let did = p.did();
+        p.rotate_root().unwrap();
+        p.rotate_publisher().unwrap();
+        assert_eq!(p.did(), did, "rotation never changes the identifier");
+        assert!(did_mini::verify_delegation(&p.root_kel(), &p.publisher_kel()).is_ok());
+        p.revoke_publisher().unwrap();
+        assert!(
+            did_mini::verify_delegation(&p.root_kel(), &p.publisher_kel()).is_err(),
+            "a revoked publisher no longer verifies"
+        );
+        // The persona itself survives and still restores its (revoked) state
+        // only if the delegation is current, so a restore now refuses.
+        assert!(Persona::restore(p.export_secrets()).is_err());
     }
 }

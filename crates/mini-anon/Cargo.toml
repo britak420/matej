@@ -13,6 +13,7 @@ publish = false
 did-mini = { path = "../did-mini" }
 mini-bearer = { path = "../mini-bearer" }
 mini-crypto = { path = "../mini-crypto" }
+mini-durable = { path = "../mini-durable" }
 mini-objects = { path = "../mini-objects" }
 mini-store = { path = "../mini-store" }
 # SHA3-256 for the Tor v3 onion-address checksum (rend-spec-v3). Already in the

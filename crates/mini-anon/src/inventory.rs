@@ -19,16 +19,28 @@ mod tests {
         parts.concat()
     }
 
-    fn sources() -> Vec<(String, String)> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut out = Vec::new();
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "rs") {
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                out.push((name, fs::read_to_string(&path).unwrap()));
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, fs::read_to_string(&path).unwrap()));
             }
         }
+    }
+
+    /// Every `.rs` file under `src`, recursively, keyed by its path relative
+    /// to `src` (so a nested module cannot hide from the scan).
+    fn sources() -> Vec<(String, String)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut out = Vec::new();
+        walk(&root, &root, &mut out);
         out
     }
 
@@ -40,6 +52,21 @@ mod tests {
             })
             .map(|(name, _)| name)
             .collect()
+    }
+
+    #[test]
+    fn the_scan_sees_nested_modules() {
+        let dir = std::env::temp_dir().join(format!("mini-anon-inv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("provider")).unwrap();
+        fs::write(dir.join("provider/mod.rs"), "fn f() {}").unwrap();
+        fs::write(dir.join("top.rs"), "fn g() {}").unwrap();
+        let mut out = Vec::new();
+        walk(&dir, &dir, &mut out);
+        let mut names: Vec<_> = out.into_iter().map(|(n, _)| n).collect();
+        names.sort();
+        assert_eq!(names, vec!["provider/mod.rs", "top.rs"]);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
