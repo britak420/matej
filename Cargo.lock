@@ -2678,6 +2678,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mini-anon"
+version = "0.0.1"
+dependencies = [
+ "did-mini",
+ "mini-bearer",
+ "mini-crypto",
+ "mini-durable",
+ "mini-objects",
+ "mini-store",
+ "sha3",
+]
+
+[[package]]
 name = "mini-app-protocol"
 version = "0.0.1"
 dependencies = [
