@@ -20,16 +20,12 @@ use mini_crypto::HashAlgorithm;
 
 use crate::{
     AnonError, AnonNode, AnonymousConnector, LocatorBundle, Result, RetirementBundle,
-    MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES,
+    MAX_BUNDLE_BYTES, MAX_RETIREMENT_BUNDLE_BYTES,
 };
 
 /// Hard ceiling on recognized files per scan, so an input directory cannot
 /// cause unbounded work during startup or while the node is online.
 pub const MAX_INBOX_FILES: usize = 128;
-
-/// A retirement bundle contains a bounded manifest and a bounded publisher KEL.
-/// The parser imposes the stricter record-level limit.
-const MAX_RETIREMENT_INPUT: usize = MAX_MANIFEST_BYTES + 512 * 1024 + 1024;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InboxStats {
@@ -119,15 +115,17 @@ impl VerifiedInbox {
         check_directory(&self.dir)?;
         let mut contacts = Vec::new();
         let mut retirements = Vec::new();
+        let mut scanned = 0usize;
         for entry in std::fs::read_dir(&self.dir)? {
+            scanned += 1;
+            if scanned > MAX_INBOX_FILES {
+                return Err(AnonError::LimitExceeded);
+            }
             let path = entry?.path();
             match path.extension().and_then(|e| e.to_str()) {
                 Some("contact") => contacts.push(path),
                 Some("retirement") => retirements.push(path),
                 _ => continue, // includes temporary files still being written
-            }
-            if contacts.len() + retirements.len() > MAX_INBOX_FILES {
-                return Err(AnonError::LimitExceeded);
             }
         }
         contacts.sort();
@@ -136,7 +134,7 @@ impl VerifiedInbox {
         for (paths, retirement) in [(&contacts, false), (&retirements, true)] {
             for path in paths {
                 let max = if retirement {
-                    MAX_RETIREMENT_INPUT
+                    MAX_RETIREMENT_BUNDLE_BYTES
                 } else {
                     MAX_BUNDLE_BYTES
                 };
@@ -298,6 +296,19 @@ mod tests {
         symlink(state.join("valid"), state.join("inbox/link.contact")).unwrap();
         assert_eq!(inbox.sync(&node).unwrap().rejected, 1);
         assert_eq!(node.contact_count(), 0);
+        drop(node);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn excessive_unrecognized_files_are_bounded_too() {
+        let state = dir("unknown");
+        let node = AnonNode::new(NET, state.join("node"), NoNetwork, clock).unwrap();
+        let mut inbox = VerifiedInbox::open(&state.join("inbox")).unwrap();
+        for n in 0..=MAX_INBOX_FILES {
+            std::fs::write(state.join(format!("inbox/{n:04}.ignored")), b"ignored").unwrap();
+        }
+        assert_eq!(inbox.sync(&node).unwrap_err(), AnonError::LimitExceeded);
         drop(node);
         let _ = std::fs::remove_dir_all(&state);
     }
