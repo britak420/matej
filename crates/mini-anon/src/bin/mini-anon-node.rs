@@ -35,6 +35,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mini_anon::adapter::{serve_loopback, Adapter};
 use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicLocatorRequest, PublicPostRequest};
 use mini_anon::publication::PublicationStore;
+use mini_anon::VerifiedInbox;
 use mini_anon::RetirementBundle;
 use mini_anon::{
     serve_public, AnonNode, HiddenServicePorts, LocatorBundle, MininetLink, NetworkProfile,
@@ -73,6 +74,7 @@ struct Args {
     service_port: u16,
     ui_port: u16,
     contacts: Vec<PathBuf>,
+    inbox: Option<PathBuf>,
     enable_anonymous: bool,
     ready_timeout: Duration,
     /// The publisher-only signer file, if this process may sign posts and a
@@ -122,6 +124,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let (mut state_dir, mut tor_bin, mut tor_blake3, mut network_id) = (None, None, None, None);
     let (mut socks, mut service, mut ui) = (None, None, None);
     let mut contacts = Vec::new();
+    let mut inbox = None;
     let mut enable = false;
     let mut ready_ms = 60_000u64;
     let (mut signer, mut posts, mut write_locator) = (None, Vec::new(), None);
@@ -140,6 +143,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--service-port" => service = Some(value()?.parse::<u16>().map_err(|e| e.to_string())?),
             "--ui-port" => ui = Some(value()?.parse::<u16>().map_err(|e| e.to_string())?),
             "--contact" => contacts.push(PathBuf::from(value()?)),
+            "--inbox" => inbox = Some(absolute(&value()?)?),
             "--tor-ready-timeout-ms" => {
                 ready_ms = value()?.parse::<u64>().map_err(|e| e.to_string())?
             }
@@ -173,6 +177,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         service_port: service.ok_or_else(|| need("--service-port"))?,
         ui_port: ui.ok_or_else(|| need("--ui-port"))?,
         contacts,
+        inbox,
         enable_anonymous: enable,
         ready_timeout: Duration::from_millis(ready_ms),
         signer,
@@ -254,6 +259,26 @@ fn run(args: Args) -> Result<(), String> {
         node.add_retirement(bundle.manifest, &bundle.publisher_kel)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    // Optional operator-controlled inbox: contacts are verified and pinned
+    // through AnonNode before they become usable. Retirement proofs follow
+    // contacts, and neither input can open a network route without a grant.
+    let mut inbox = match &args.inbox {
+        Some(dir) => {
+            let mut watcher =
+                VerifiedInbox::open(dir).map_err(|e| format!("inbox {}: {e}", dir.display()))?;
+            let counts = watcher
+                .sync(&node)
+                .map_err(|e| format!("inbox initial import: {e}"))?;
+            if counts.rejected > 0 {
+                eprintln!(
+                    "mini-anon-node: {} inbox records rejected; they will be retried",
+                    counts.rejected
+                );
+            }
+            Some(watcher)
+        }
+        None => None,
+    };
     // Publication is durable: approved objects and the approval log live in
     // the state directory, so a restart serves the same objects with the same
     // ids, and a withdrawn id stays withdrawn.
@@ -418,6 +443,43 @@ fn run(args: Args) -> Result<(), String> {
         }
     }
 
+    // Poll the local handoff while the browser is running, including offline
+    // mode. A damaged directory is a fatal operator/configuration failure;
+    // individual malformed or stale records are rejected, not accepted.
+    if let Some(mut watcher) = inbox.take() {
+        let (node, shutdown, failure) =
+            (node.clone(), cleanup.shutdown.clone(), failure.clone());
+        cleanup.threads.push(std::thread::spawn(move || {
+            let mut last_rejected = 0usize;
+            while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
+                match watcher.sync(&node) {
+                    Ok(counts) => {
+                        if counts.rejected != last_rejected && counts.rejected > 0 {
+                            eprintln!(
+                                "mini-anon-node: {} inbox records rejected",
+                                counts.rejected
+                            );
+                        }
+                        last_rejected = counts.rejected;
+                    }
+                    Err(e) => {
+                        if let Ok(mut slot) = failure.lock() {
+                            slot.get_or_insert(format!("inbox scan failed: {e}"));
+                        }
+                        node.stop_all();
+                        return;
+                    }
+                }
+                for _ in 0..10 {
+                    if shutdown.load(Ordering::SeqCst) || node.is_stopped() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }));
+    }
+
     let adapter = Arc::new(Adapter::from_arc(node.clone(), ui_port).map_err(|e| e.to_string())?);
     let launch = adapter.launch_url(now_ms()).map_err(|e| e.to_string())?;
     println!("launch: {launch}");
@@ -437,7 +499,7 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "mini-anon-node --state-dir DIR --tor-bin PATH --tor-blake3 HEX64 --network-id HEX64 \
-             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
+             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--inbox DIR] [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
              Starts offline unless --enable-anonymous. Prints a single-use launch URL. No anonymity \
              is claimed; unaudited; no live-Tor test."
         );
