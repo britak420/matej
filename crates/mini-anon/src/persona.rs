@@ -664,6 +664,9 @@ impl Persona {
     }
 }
 
+/// Total transport-file ceiling for a retirement manifest plus publisher history.
+pub const MAX_RETIREMENT_BUNDLE_BYTES: usize = MAX_MANIFEST_BYTES + MAX_KEL_BYTES + 1024;
+
 const RETIREMENT_BUNDLE_MAGIC: &[u8] = b"mini-anon/retirement-bundle/v1\0";
 
 /// A retirement manifest together with the retired publisher's public key
@@ -688,7 +691,7 @@ impl RetirementBundle {
 
     /// Strict decoding.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        if bytes.len() > MAX_MANIFEST_BYTES + MAX_KEL_BYTES + 1024 {
+        if bytes.len() > MAX_RETIREMENT_BUNDLE_BYTES {
             return Err(AnonError::LimitExceeded);
         }
         let mut r = Reader::new(bytes);
