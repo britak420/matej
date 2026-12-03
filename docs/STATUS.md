@@ -3372,3 +3372,30 @@ stand-in SOCKS path; revoked-publisher content needs a root-signed manifest;
 contacts load from files at start; no OS egress
 rules, vaults or URI handlers; supervision is Unix-only. No anonymity is
 claimed; unaudited.
+
+
+### `mini-anon` beta operations (D-0571; draft PR #448)
+
+An opt-in `--inbox DIR` allows the running reader to import bounded, strictly
+verified `.contact` locator files and `.retirement` proof bundles through the
+same node authorization/persistence rules used at startup. The browser remains
+limited to `status`, `read`, and `stop`; no remote discovery or direct
+network dialing is introduced. Scans are bounded, malformed/stale inputs
+refused, and an unavailable directory stops the node rather than pretending
+the contact import mechanism is healthy. Deleting a file does not revoke a
+previously verified contact: a fresher signed key history or locator is needed.
+
+An anonymous publisher refreshes the durable owner-approved public export
+every 12 hours, before the 24-hour view expires. If the owner opted into
+`--write-locator` and supplied a publisher-only signer, the same cadence
+atomically renews the signed locator with a durable monotonic sequence;
+operators must still deliver the new file to readers. A zero-object publication
+unpublishes instead of claiming an empty approved view. The publication
+journal rejects torn records, and a live owner holds an exclusive filesystem
+lock to prevent concurrent writers from overwriting withdrawals.
+
+**Draft status only:** PR #448 requires full workspace fmt, clippy, tests,
+repository index regeneration, CI and independent review. This is **not**
+a live-Tor, anonymity, ordinary-browser-resolution, vault-security, or
+multi-device beta release claim. See D-0571 and PR #448 for the complete
+follow-up and operational limits.
