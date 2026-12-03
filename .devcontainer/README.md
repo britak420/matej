@@ -4,6 +4,8 @@ This VS Code Dev Container keeps the Rust compiler, Python 3, Linux build tools,
 
 Install the Microsoft Dev Containers extension in VS Code, open the Mininet repository, and run **Dev Containers: Reopen in Container**. VS Code installs Rust Analyzer and TOML support in the container. The named Cargo and build-cache volumes survive container rebuilds, so dependencies do not need to be installed on the Windows host and builds do not use the host's `target` directory. Build outputs use a subdirectory named for the workspace folder, keeping separate worktrees from sharing Cargo artifacts.
 
+The `vscode` user has passwordless `sudo` inside the container (convenient for installing tools; it is a development convenience, not a security boundary, so do not mount credentials you would not give the code you build).
+
 The container is a Linux development and test environment. Its Windows GNU target reproduces CI's Windows-conditional Clippy/type-check; it does not run Windows binaries or validate Windows shell behavior. It does not validate Android builds, device behavior, real-target installation, or release approval.
 
 Run the same core checks used by Linux CI from the container terminal:

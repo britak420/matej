@@ -8,8 +8,7 @@
 .DS_Store
 *.swp
 .idea/
-.vscode/*
-!.vscode/tasks.json
+.vscode/
 
 # Python bytecode cache (tools/*.py: mininet_nav.py, check_governance.py)
 __pycache__/
