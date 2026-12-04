@@ -56,7 +56,9 @@ mod error;
 
 pub mod adapter;
 pub mod export;
+pub mod inbox;
 pub mod locator;
+pub mod maintenance;
 pub mod name;
 pub mod node;
 pub mod onion;
@@ -75,12 +77,18 @@ pub use adapter::{serve_loopback, Adapter, Command, LocalCore};
 pub use did_mini::Did;
 pub use error::{AnonError, Result};
 pub use export::{
-    serve_objects, verify_public_batch, ExportPolicyHandle, ObjectRead, PublicExportBuilder,
-    PublicExportView, ReadBudget, VerifiedPublicBatch,
+    serve_objects, verify_public_batch, EvidenceSet, ExportPolicyHandle, ObjectRead,
+    PublicExportBuilder, PublicExportView, ReadBudget, VerifiedPublicBatch, MAX_EVIDENCE_BYTES,
+    MAX_EVIDENCE_RETIREMENTS,
 };
+pub use inbox::{InboxStats, VerifiedInbox, MAX_INBOX_FILES};
 pub use locator::{
     LocatorBundle, LocatorPins, ServiceLocatorV1, ServiceRole, VerifiedServiceLocator,
     MAX_BUNDLE_BYTES,
+};
+pub use maintenance::{
+    apply_withdrawals, refresh_approved, renew_locator, request_withdrawal, withdrawal_dir,
+    RENEW_INTERVAL,
 };
 pub use mini_objects::ObjectId;
 pub use name::{MininetLink, PersonaLabel, Petnames};
@@ -92,6 +100,7 @@ pub use onion::OnionV3Endpoint;
 pub use persona::{
     was_delegated_then_revoked, Persona, PersonaSecrets, RetirementBundle, RetirementManifest,
     SignerSecrets, MAX_MANIFEST_BYTES, MAX_MANIFEST_OBJECTS, MAX_RETIRED_PUBLISHERS,
+    MAX_RETIREMENT_BUNDLE_BYTES,
 };
 pub use profile::{
     AnonymousConnector, AnonymousReadSession, HostingGate, IsolationContext, LocalGrantId,
@@ -100,7 +109,8 @@ pub use profile::{
 };
 pub use proto::{serve, PublicReadRequest, PublicReadResponse, Refusal};
 pub use service::{
-    exchange, fetch_verified, list_approved, serve_connection, serve_one, PublicStream,
+    exchange, fetch_evidence_with, fetch_verified, list_approved, list_approved_with,
+    serve_connection, serve_one, PublicStream,
 };
 pub use tor::{
     render_torrc, HiddenServicePorts, TorConfig, TorProcess, TorProvider, MAX_CONNECT_TIMEOUT,

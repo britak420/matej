@@ -34,6 +34,9 @@ const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Debug)]
 pub struct PublicationStore {
     dir: PathBuf,
+    /// One local owner at a time: serialized approval transactions prevent an
+    /// independent process from overwriting a withdrawal tombstone.
+    _lock: std::fs::File,
 }
 
 #[cfg(unix)]
@@ -54,8 +57,11 @@ impl PublicationStore {
         mini_durable::create_dir_all(&dir.join("objects"))?;
         private_dir(dir)?;
         private_dir(&dir.join("objects"))?;
+        let lock = mini_durable::try_lock_exclusive(&dir.join("publication.lock"))
+            .map_err(|_| AnonError::Io("another writer holds this publication store".into()))?;
         Ok(Self {
             dir: dir.to_path_buf(),
+            _lock: lock,
         })
     }
 
@@ -81,6 +87,11 @@ impl PublicationStore {
         if text.len() as u64 > MAX_LOG_BYTES {
             return Err(AnonError::LimitExceeded);
         }
+        // A nonempty transaction log must terminate with a complete record.
+        // `lines()` otherwise accepts a truncated last line as valid evidence.
+        if !text.is_empty() && !text.ends_with('\n') {
+            return Err(AnonError::Truncated);
+        }
         text.lines()
             .map(|line| {
                 let (op, id) = line.split_at_checked(1).ok_or(AnonError::Malformed)?;
@@ -98,10 +109,19 @@ impl PublicationStore {
     }
 
     fn append(&self, approve: bool, id: &ObjectId) -> Result<()> {
-        // Never append to a log that does not parse: a damaged log stops all
-        // changes instead of being papered over.
-        self.log()?;
-        let mut text = std::fs::read_to_string(self.dir.join(LOG)).unwrap_or_default();
+        // Reconstruct from the one bounded, validated read. A second read with
+        // `unwrap_or_default` could silently discard a valid withdrawal log
+        // after any intervening read failure, resurrecting approved content.
+        let mut text = String::new();
+        for (old_approve, old_id) in self.log()? {
+            text.push(if old_approve { '+' } else { '-' });
+            text.push_str(old_id.as_str());
+            text.push('\n');
+        }
+        let needed = 2usize.saturating_add(id.as_str().len());
+        if text.len().saturating_add(needed) > MAX_LOG_BYTES as usize {
+            return Err(AnonError::LimitExceeded);
+        }
         text.push(if approve { '+' } else { '-' });
         text.push_str(id.as_str());
         text.push('\n');
@@ -280,6 +300,38 @@ mod tests {
     }
 
     #[test]
+    fn a_second_writer_cannot_overwrite_a_live_publication_store() {
+        let d = dir("exclusive");
+        let store = PublicationStore::open(&d).unwrap();
+        let other = PublicationStore::open(&d).unwrap_err();
+        assert!(other.to_string().contains("another writer"), "{other}");
+        let post = post("approved", false);
+        store.approve(&post).unwrap();
+        drop(store);
+        let reopened = PublicationStore::open(&d).unwrap();
+        assert_eq!(reopened.approved_ids().unwrap(), vec![post.id().clone()]);
+        drop(reopened);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_torn_last_log_record_is_refused_before_any_new_transaction() {
+        let d = dir("torn");
+        let store = PublicationStore::open(&d).unwrap();
+        let a = post("unpublish me", false);
+        store.approve(&a).unwrap();
+        store.withdraw(a.id()).unwrap();
+        let path = d.join("approvals.log");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.pop(); // A partial last record is not a committed tombstone.
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(store.approved_ids().unwrap_err(), AnonError::Truncated);
+        assert!(store.approve(&a).is_err());
+        assert!(store.withdraw(a.id()).is_err());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn private_payloads_corruption_and_a_damaged_log_are_refused() {
         let d = dir("bad");
         let store = PublicationStore::open(&d).unwrap();
@@ -303,10 +355,7 @@ mod tests {
         std::fs::write(d.join("approvals.log"), b"?nonsense\n").unwrap();
         assert!(store.approved_ids().is_err());
         // ...and stops further changes rather than being appended to.
-        assert!(PublicationStore::open(&d)
-            .unwrap()
-            .withdraw(a.id())
-            .is_err());
+        assert!(store.withdraw(a.id()).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

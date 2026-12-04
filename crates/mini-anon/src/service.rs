@@ -221,7 +221,9 @@ pub fn fetch_verified(
         ),
         PublicReadResponse::Refused(Refusal::Unavailable) => Err(AnonError::Stopped),
         PublicReadResponse::Refused(_) => Err(AnonError::NotApproved),
-        PublicReadResponse::Approved { .. } => Err(AnonError::Protocol),
+        PublicReadResponse::Approved { .. } | PublicReadResponse::Evidence(_) => {
+            Err(AnonError::Protocol)
+        }
     }
 }
 
@@ -238,6 +240,15 @@ pub fn list_approved(
     mut session: AnonymousReadSession,
     locator: &VerifiedServiceLocator,
 ) -> Result<Vec<ObjectId>> {
+    list_approved_with(&mut session, locator)
+}
+
+/// [`list_approved`] on a session the caller keeps, so further requests (such
+/// as [`fetch_evidence_with`]) can share its circuit and byte allowance.
+pub fn list_approved_with(
+    session: &mut AnonymousReadSession,
+    locator: &VerifiedServiceLocator,
+) -> Result<Vec<ObjectId>> {
     if session.endpoint() != locator.endpoint() {
         return Err(AnonError::IdentityMismatch);
     }
@@ -247,7 +258,7 @@ pub fn list_approved(
             persona: locator.persona().clone(),
             after: all.last().cloned(),
         };
-        match session_exchange(&mut session, &request)? {
+        match session_exchange(session, &request)? {
             PublicReadResponse::Approved { ids, more } => {
                 if ids.len() > session.max_objects() as usize {
                     return Err(AnonError::Budget);
@@ -272,8 +283,32 @@ pub fn list_approved(
             }
             PublicReadResponse::Refused(Refusal::Unavailable) => return Err(AnonError::Stopped),
             PublicReadResponse::Refused(_) => return Err(AnonError::NotApproved),
-            PublicReadResponse::Objects(_) => return Err(AnonError::Protocol),
+            PublicReadResponse::Objects(_) | PublicReadResponse::Evidence(_) => {
+                return Err(AnonError::Protocol)
+            }
         }
     }
     Err(AnonError::LimitExceeded)
+}
+
+/// Ask the publisher for its own signed locator and retirement proofs on a
+/// session the caller keeps. The reply is untrusted bytes within hard bounds;
+/// the caller verifies them like any imported file.
+pub fn fetch_evidence_with(
+    session: &mut AnonymousReadSession,
+    locator: &VerifiedServiceLocator,
+) -> Result<crate::export::EvidenceSet> {
+    if session.endpoint() != locator.endpoint() {
+        return Err(AnonError::IdentityMismatch);
+    }
+    let request = PublicReadRequest::FetchEvidence {
+        persona: locator.persona().clone(),
+    };
+    match session_exchange(session, &request)? {
+        PublicReadResponse::Evidence(e) if e.within_limits() => Ok(e),
+        PublicReadResponse::Evidence(_) => Err(AnonError::LimitExceeded),
+        PublicReadResponse::Refused(Refusal::Unavailable) => Err(AnonError::Stopped),
+        PublicReadResponse::Refused(_) => Err(AnonError::NotApproved),
+        _ => Err(AnonError::Protocol),
+    }
 }

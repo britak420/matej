@@ -33,13 +33,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mini_anon::adapter::{serve_loopback, Adapter};
-use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicLocatorRequest, PublicPostRequest};
+use mini_anon::maintenance::{
+    apply_withdrawals, refresh_approved, renew_locator, withdrawal_dir, RENEW_INTERVAL,
+};
+use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicPostRequest};
 use mini_anon::publication::PublicationStore;
 use mini_anon::RetirementBundle;
+use mini_anon::VerifiedInbox;
 use mini_anon::{
     serve_public, AnonNode, HiddenServicePorts, LocatorBundle, MininetLink, NetworkProfile,
     OnionV3Endpoint, PersonaLabel, ReadBudget, TorConfig, TorProcess, TorProvider,
-    MAX_BUNDLE_BYTES,
+    MAX_BUNDLE_BYTES, MAX_RETIREMENT_BUNDLE_BYTES,
 };
 
 /// How long a published export and a written locator stay valid.
@@ -73,6 +77,7 @@ struct Args {
     service_port: u16,
     ui_port: u16,
     contacts: Vec<PathBuf>,
+    inbox: Option<PathBuf>,
     enable_anonymous: bool,
     ready_timeout: Duration,
     /// The publisher-only signer file, if this process may sign posts and a
@@ -81,6 +86,9 @@ struct Args {
     posts: Vec<String>,
     withdraw: Vec<String>,
     retirements: Vec<PathBuf>,
+    /// Retirement proofs this node *offers* to readers (the root's
+    /// endorsements, produced by the offline tool).
+    serve_retirements: Vec<PathBuf>,
     write_locator: Option<PathBuf>,
 }
 
@@ -91,14 +99,18 @@ fn absolute(path: &str) -> Result<PathBuf, String> {
 /// Read a contact bundle, never more than the decoder's own limit plus one
 /// byte, so a huge file or an endless FIFO cannot exhaust memory.
 fn read_bundle(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    read_public_file(path, MAX_BUNDLE_BYTES)
+}
+
+fn read_public_file(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
-        .take(MAX_BUNDLE_BYTES as u64 + 1)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() > MAX_BUNDLE_BYTES {
+    if bytes.len() > limit {
         return Err(format!("{}: contact file is too large", path.display()));
     }
     Ok(bytes)
@@ -122,10 +134,12 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let (mut state_dir, mut tor_bin, mut tor_blake3, mut network_id) = (None, None, None, None);
     let (mut socks, mut service, mut ui) = (None, None, None);
     let mut contacts = Vec::new();
+    let mut inbox = None;
     let mut enable = false;
     let mut ready_ms = 60_000u64;
     let (mut signer, mut posts, mut write_locator) = (None, Vec::new(), None);
     let (mut withdraw, mut retirements) = (Vec::new(), Vec::new());
+    let mut serve_retirements = Vec::new();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -140,6 +154,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--service-port" => service = Some(value()?.parse::<u16>().map_err(|e| e.to_string())?),
             "--ui-port" => ui = Some(value()?.parse::<u16>().map_err(|e| e.to_string())?),
             "--contact" => contacts.push(PathBuf::from(value()?)),
+            "--inbox" => inbox = Some(absolute(&value()?)?),
             "--tor-ready-timeout-ms" => {
                 ready_ms = value()?.parse::<u64>().map_err(|e| e.to_string())?
             }
@@ -147,6 +162,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--signer" => signer = Some(absolute(&value()?)?),
             "--withdraw" => withdraw.push(value()?),
             "--retirement" => retirements.push(PathBuf::from(value()?)),
+            "--serve-retirement" => serve_retirements.push(PathBuf::from(value()?)),
             "--post" => posts.push(value()?),
             "--write-locator" => write_locator = Some(absolute(&value()?)?),
             other => return Err(format!("unknown option {other}")),
@@ -173,12 +189,14 @@ fn parse(args: &[String]) -> Result<Args, String> {
         service_port: service.ok_or_else(|| need("--service-port"))?,
         ui_port: ui.ok_or_else(|| need("--ui-port"))?,
         contacts,
+        inbox,
         enable_anonymous: enable,
         ready_timeout: Duration::from_millis(ready_ms),
         signer,
         posts,
         withdraw,
         retirements,
+        serve_retirements,
         write_locator,
     })
 }
@@ -249,20 +267,51 @@ fn run(args: Args) -> Result<(), String> {
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     for path in &args.retirements {
-        let bytes = read_bundle(path)?;
+        let bytes = read_public_file(path, MAX_RETIREMENT_BUNDLE_BYTES)?;
         let bundle = RetirementBundle::from_bytes(&bytes).map_err(|e| e.to_string())?;
         node.add_retirement(bundle.manifest, &bundle.publisher_kel)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    // Optional operator-controlled inbox: contacts are verified and pinned
+    // through AnonNode before they become usable. Retirement proofs follow
+    // contacts, and neither input can open a network route without a grant.
+    let mut inbox = match &args.inbox {
+        Some(dir) => {
+            let mut watcher =
+                VerifiedInbox::open(dir).map_err(|e| format!("inbox {}: {e}", dir.display()))?;
+            let counts = watcher
+                .sync(&node)
+                .map_err(|e| format!("inbox initial import: {e}"))?;
+            if counts.rejected > 0 {
+                eprintln!(
+                    "mini-anon-node: {} inbox records rejected; they will be retried",
+                    counts.rejected
+                );
+            }
+            Some(watcher)
+        }
+        None => None,
+    };
     // Publication is durable: approved objects and the approval log live in
     // the state directory, so a restart serves the same objects with the same
     // ids, and a withdrawn id stays withdrawn.
-    let store = PublicationStore::open(&args.state_dir.join("published"))
-        .map_err(|e| format!("publication store: {e}"))?;
+    let store = Arc::new(
+        PublicationStore::open(&args.state_dir.join("published"))
+            .map_err(|e| format!("publication store: {e}"))?,
+    );
     for id in &args.withdraw {
         let id = mini_anon::ObjectId::parse(id).map_err(|e| format!("--withdraw {id}: {e}"))?;
         store.withdraw(&id).map_err(|e| e.to_string())?;
     }
+    // Retirement proofs offered to readers, read once at start.
+    let mut served_retirements = Vec::new();
+    for path in &args.serve_retirements {
+        let bytes = read_public_file(path, MAX_RETIREMENT_BUNDLE_BYTES)?;
+        served_retirements.push(
+            RetirementBundle::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?,
+        );
+    }
+    let served_retirements = Arc::new(served_retirements);
     // The signer is the only place keys exist in this process, and only the
     // publisher's. It is used by the two steps below and nothing else; the
     // node and the browser adapter never see it.
@@ -320,6 +369,7 @@ fn run(args: Args) -> Result<(), String> {
     // listener. An offline node performs no network activity at all.
     let mut cleanup = Cleanup::default();
     let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let mut renewal_endpoint: Option<OnionV3Endpoint> = None;
     if args.enable_anonymous {
         // Bind the public listener first so a requested port of 0 resolves to
         // the real port Tor must forward to, and so it is listening before
@@ -357,16 +407,26 @@ fn run(args: Args) -> Result<(), String> {
             let endpoint = OnionV3Endpoint::parse(host.trim(), 80)
                 .map_err(|e| format!("tor produced an unusable onion address: {e}"))?;
             let now = now_ms();
-            let bundle = authority
-                .issue_public_locator(PublicLocatorRequest {
-                    network_id: args.network_id,
-                    endpoint,
-                    issued_at_ms: now,
-                    expires_at_ms: now + PUBLISH_TTL_MS,
-                })
-                .map_err(|e| e.to_string())?;
-            mini_durable::atomic_replace(path, &bundle.to_bytes().map_err(|e| e.to_string())?)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let bundle = renew_locator(
+                authority,
+                args.network_id,
+                endpoint.clone(),
+                path,
+                now,
+                PUBLISH_TTL_MS,
+            )
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+            // Offer the fresh locator and any retirement proofs to readers
+            // through the public service, carried by the next published view.
+            node.set_evidence(&bundle, &served_retirements)
+                .map_err(|e| format!("evidence: {e}"))?;
+            if let Some(persona) = &persona {
+                if !store.approved_ids().map_err(|e| e.to_string())?.is_empty() {
+                    refresh_approved(&node, &store, persona, PUBLISH_TTL_MS)
+                        .map_err(|e| format!("publish: {e}"))?;
+                }
+            }
+            renewal_endpoint = Some(endpoint);
             println!("locator: {}", path.display());
         }
         node.set_profile(NetworkProfile::AnonymousOnly);
@@ -418,6 +478,129 @@ fn run(args: Args) -> Result<(), String> {
         }
     }
 
+    // Withdrawals are applied while running: `mini-anon-owner withdraw` drops a
+    // request file into STATE/withdrawals and this worker tombstones the object
+    // in the durable journal and rebuilds the view without it, cutting any reply
+    // still being sent from the old one. No key is involved, and it works while
+    // the node is offline too.
+    if let Some(persona) = &persona {
+        let (node, shutdown, failure, store) = (
+            node.clone(),
+            cleanup.shutdown.clone(),
+            failure.clone(),
+            store.clone(),
+        );
+        let (dir, persona) = (withdrawal_dir(&args.state_dir), persona.clone());
+        cleanup.threads.push(std::thread::spawn(move || {
+            while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
+                if let Err(e) = apply_withdrawals(&dir, &node, &store, &persona, PUBLISH_TTL_MS) {
+                    if let Ok(mut slot) = failure.lock() {
+                        slot.get_or_insert(format!("withdrawal handling failed: {e}"));
+                    }
+                    node.stop_all();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }));
+    }
+
+    // A public view expires after one day even if the Tor process remains
+    // live. Renew approved bytes from the durable log, never from a cached
+    // snapshot; with an online signer and an opted-in output file also issue
+    // a new signed locator, using its durable monotonic sequence counter.
+    // Renewal itself never dials a peer or discovers a contact.
+    if args.enable_anonymous {
+        if let Some(persona) = persona {
+            let (node, shutdown, failure, store) = (
+                node.clone(),
+                cleanup.shutdown.clone(),
+                failure.clone(),
+                store.clone(),
+            );
+            let served_retirements = served_retirements.clone();
+            let (network_id, locator_path, endpoint) = (
+                args.network_id,
+                args.write_locator.clone(),
+                renewal_endpoint,
+            );
+            cleanup.threads.push(std::thread::spawn(move || {
+                // Expiry is wall-clock time, so renewal is judged on the wall
+                // clock too: a monotonic timer does not advance while the
+                // machine sleeps, which would let a view and locator expire
+                // unrenewed. A clock that moves backwards renews at once.
+                let interval_ms = RENEW_INTERVAL.as_millis() as u64;
+                let mut renewed_at = now_ms();
+                while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
+                    let now = now_ms();
+                    if now < renewed_at || now - renewed_at >= interval_ms {
+                        let outcome = (|| {
+                            // Renew the locator first so the refreshed view
+                            // carries it.
+                            if let (Some(authority), Some(path), Some(endpoint)) =
+                                (&signer, &locator_path, &endpoint)
+                            {
+                                let bundle = renew_locator(
+                                    authority,
+                                    network_id,
+                                    endpoint.clone(),
+                                    path,
+                                    now_ms(),
+                                    PUBLISH_TTL_MS,
+                                )?;
+                                node.set_evidence(&bundle, &served_retirements)?;
+                            }
+                            refresh_approved(&node, &store, &persona, PUBLISH_TTL_MS)?;
+                            Ok::<(), mini_anon::AnonError>(())
+                        })();
+                        if let Err(e) = outcome {
+                            if let Ok(mut slot) = failure.lock() {
+                                slot.get_or_insert(format!("anonymous renewal failed: {e}"));
+                            }
+                            node.stop_all();
+                            return;
+                        }
+                        renewed_at = now_ms();
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }));
+        }
+    }
+
+    // Poll the local handoff while the browser is running, including offline
+    // mode. A damaged directory is a fatal operator/configuration failure;
+    // individual malformed or stale records are rejected, not accepted.
+    if let Some(mut watcher) = inbox.take() {
+        let (node, shutdown, failure) = (node.clone(), cleanup.shutdown.clone(), failure.clone());
+        cleanup.threads.push(std::thread::spawn(move || {
+            let mut last_rejected = 0usize;
+            while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
+                match watcher.sync(&node) {
+                    Ok(counts) => {
+                        if counts.rejected != last_rejected && counts.rejected > 0 {
+                            eprintln!("mini-anon-node: {} inbox records rejected", counts.rejected);
+                        }
+                        last_rejected = counts.rejected;
+                    }
+                    Err(e) => {
+                        if let Ok(mut slot) = failure.lock() {
+                            slot.get_or_insert(format!("inbox scan failed: {e}"));
+                        }
+                        node.stop_all();
+                        return;
+                    }
+                }
+                for _ in 0..10 {
+                    if shutdown.load(Ordering::SeqCst) || node.is_stopped() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }));
+    }
+
     let adapter = Arc::new(Adapter::from_arc(node.clone(), ui_port).map_err(|e| e.to_string())?);
     let launch = adapter.launch_url(now_ms()).map_err(|e| e.to_string())?;
     println!("launch: {launch}");
@@ -437,7 +620,7 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "mini-anon-node --state-dir DIR --tor-bin PATH --tor-blake3 HEX64 --network-id HEX64 \
-             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
+             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--serve-retirement FILE]... [--inbox DIR] [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
              Starts offline unless --enable-anonymous. Prints a single-use launch URL. No anonymity \
              is claimed; unaudited; no live-Tor test."
         );

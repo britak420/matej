@@ -56,17 +56,20 @@ use mini_objects::{Object, ObjectId};
 
 use crate::adapter::LocalCore;
 use crate::export::{
-    ExportPolicyHandle, ObjectRead, PublicExportBuilder, PublicExportView, ReadBudget,
+    EvidenceSet, ExportPolicyHandle, ObjectRead, PublicExportBuilder, PublicExportView, ReadBudget,
 };
 use crate::locator::{LocatorBundle, LocatorPins, VerifiedServiceLocator};
+use crate::locator::{ServiceLocatorV1, ServiceRole};
 use crate::name::{MininetLink, PersonaLabel};
-use crate::persona::RetirementManifest;
+use crate::persona::{RetirementBundle, RetirementManifest};
 use crate::profile::{
     AnonymousConnector, DeadlineGuard, HostingGate, IsolationContext, NetworkBroker,
     NetworkProfile, OperationBudget, Purpose,
 };
 use crate::proto::MAX_REQUEST_BYTES;
-use crate::service::{fetch_verified, list_approved, serve_connection, PublicStream};
+use crate::service::{
+    fetch_evidence_with, fetch_verified, list_approved_with, serve_connection, PublicStream,
+};
 use crate::{AnonError, Result};
 
 /// Most characters of one object's text shown to the browser.
@@ -101,6 +104,14 @@ impl Contact {
     }
 }
 
+/// What applying a publisher's served evidence did.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct EvidenceOutcome {
+    contact_refreshed: bool,
+    retirements: usize,
+    rejected: usize,
+}
+
 struct Inner {
     pins: LocatorPins,
     freshness: FreshnessPins,
@@ -125,7 +136,7 @@ impl PublicHost {
 
     /// The view to serve and the time, evaluated *now*; `None` when hosting is
     /// not allowed or nothing is published.
-    fn current(&self, clock: fn() -> u64) -> Option<(PublicExportView, u64)> {
+    pub(crate) fn current(&self, clock: fn() -> u64) -> Option<(PublicExportView, u64)> {
         if self.closed() {
             return None;
         }
@@ -141,6 +152,18 @@ pub struct AnonNode<C: AnonymousConnector> {
     broker: NetworkBroker,
     policy: ExportPolicyHandle,
     published: Slot,
+    /// Serialises changes to what is published, so two maintenance workers
+    /// (renewal and withdrawal) can never interleave an unpublish with the
+    /// other's rebuild.
+    publish_lock: Mutex<()>,
+    /// Held by maintenance for a whole load-approvals / withdraw / publish
+    /// step, so a refresh can never publish a list that a withdrawal has just
+    /// changed (or read an object file a withdrawal has just removed).
+    maintenance: Mutex<()>,
+    /// What this node's public service offers about the owner: the latest
+    /// signed locator and retirement proofs. Attached to every view it
+    /// publishes.
+    evidence: Mutex<Option<Arc<EvidenceSet>>>,
     inner: Mutex<Inner>,
     pins_path: PathBuf,
     state_dir: PathBuf,
@@ -229,6 +252,9 @@ impl<C: AnonymousConnector> AnonNode<C> {
             broker: NetworkBroker::offline(),
             policy: ExportPolicyHandle::new(),
             published: Arc::new(Mutex::new(None)),
+            publish_lock: Mutex::new(()),
+            maintenance: Mutex::new(()),
+            evidence: Mutex::new(None),
             inner: Mutex::new(Inner {
                 pins,
                 freshness,
@@ -292,10 +318,21 @@ impl<C: AnonymousConnector> AnonNode<C> {
         Ok(())
     }
 
+    /// Serialise one maintenance step (refresh, withdrawal). Hold it across the
+    /// whole read-decide-publish sequence.
+    pub fn lock_maintenance(&self) -> MutexGuard<'_, ()> {
+        self.maintenance.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Withdraw what is published. Every snapshot already handed to a
     /// connection is revoked (its generation is no longer current) before the
     /// slot is cleared, so nothing more is disclosed from it.
     pub fn unpublish(&self) {
+        let _serial = self.publish_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.unpublish_locked();
+    }
+
+    fn unpublish_locked(&self) {
         self.policy.revoke_all();
         if let Ok(mut slot) = self.published.lock() {
             *slot = None;
@@ -476,7 +513,8 @@ impl<C: AnonymousConnector> AnonNode<C> {
     ) -> Result<()> {
         let ids: Vec<ObjectId> = approved.iter().map(|o| o.id().clone()).collect();
         let now = (self.clock)();
-        self.unpublish();
+        let _serial = self.publish_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.unpublish_locked();
         let view = PublicExportBuilder::build(
             persona,
             &ids,
@@ -484,8 +522,71 @@ impl<C: AnonymousConnector> AnonNode<C> {
             &self.policy,
             now,
             now.saturating_add(ttl_ms),
-        )?;
+        )?
+        .with_evidence(self.evidence.lock().ok().and_then(|e| e.clone()));
         self.publish(view)
+    }
+
+    /// Offer the owner's latest signed locator and retirement proofs to
+    /// readers through the public service. They are carried by the *next*
+    /// published view (call [`Self::replace_published`], or the maintenance
+    /// refresh, afterwards), so a withdrawn view takes them with it. Refused
+    /// if the set is over its bounds or the locator is not this persona's.
+    pub fn set_evidence(
+        &self,
+        locator: &LocatorBundle,
+        retirements: &[RetirementBundle],
+    ) -> Result<()> {
+        let set = EvidenceSet {
+            locator: locator.to_bytes()?,
+            retirements: retirements
+                .iter()
+                .map(RetirementBundle::to_bytes)
+                .collect::<Result<_>>()?,
+        };
+        if !set.within_limits() {
+            return Err(AnonError::LimitExceeded);
+        }
+        *self.evidence.lock().map_err(|_| AnonError::Protocol)? = Some(Arc::new(set));
+        Ok(())
+    }
+
+    /// Fold evidence a publisher served into an existing contact. Nothing in
+    /// it is trusted for having been served: the locator goes through
+    /// [`Self::add_contact`] (signatures, key histories, rollback pins) and
+    /// must be the *same persona's* public-read locator, so a service cannot
+    /// use this path to introduce anyone else; each retirement proof goes
+    /// through [`Self::add_retirement`]. Individual refusals (a stale locator,
+    /// a proof that does not verify) are counted, not fatal.
+    fn apply_evidence(&self, contact: &Contact, evidence: &EvidenceSet) -> EvidenceOutcome {
+        let mut outcome = EvidenceOutcome::default();
+        if !evidence.within_limits() {
+            outcome.rejected += 1;
+            return outcome;
+        }
+        let same_persona_locator = LocatorBundle::from_bytes(&evidence.locator)
+            .ok()
+            .filter(|b| {
+                ServiceLocatorV1::from_bytes(&b.locator).is_ok_and(|l| {
+                    l.persona == *contact.locator.persona() && l.role == ServiceRole::PublicRead
+                })
+            });
+        match same_persona_locator {
+            Some(bundle) => match self.add_contact(&bundle) {
+                Ok(()) => outcome.contact_refreshed = true,
+                Err(_) => outcome.rejected += 1,
+            },
+            None => outcome.rejected += 1,
+        }
+        for bytes in &evidence.retirements {
+            match RetirementBundle::from_bytes(bytes)
+                .and_then(|b| self.add_retirement(b.manifest, &b.publisher_kel))
+            {
+                Ok(()) => outcome.retirements += 1,
+                Err(_) => outcome.rejected += 1,
+            }
+        }
+        outcome
     }
 
     /// How many contacts are currently usable.
@@ -623,10 +724,21 @@ impl<C: AnonymousConnector + Send + Sync + 'static> LocalCore for AnonNode<C> {
                     })
                     .collect())
             }
-            None => Ok(list_approved(session, &locator)?
-                .into_iter()
-                .map(|id| (id.as_str().to_string(), String::new()))
-                .collect()),
+            None => {
+                let mut session = session;
+                let ids = list_approved_with(&mut session, &locator)?;
+                // Opening a persona's page also asks its publisher for its
+                // latest signed locator and retirement proofs, over the same
+                // circuit. Best effort: the listing is already in hand, and
+                // anything served is verified before it is believed.
+                if let Ok(evidence) = fetch_evidence_with(&mut session, &locator) {
+                    let _ = self.apply_evidence(&contact, &evidence);
+                }
+                Ok(ids
+                    .into_iter()
+                    .map(|id| (id.as_str().to_string(), String::new()))
+                    .collect())
+            }
         }
     }
 
@@ -2119,6 +2231,183 @@ mod tests {
                 seen.iter().any(|s| s == o.id()),
                 "an id that stayed published was skipped"
             );
+        }
+    }
+
+    fn locator_at(
+        persona: &crate::persona::Persona,
+        endpoint_key: u8,
+        sequence: u64,
+        role: ServiceRole,
+    ) -> LocatorBundle {
+        let publisher = persona.publisher().unwrap();
+        let l = ServiceLocatorV1::issue(
+            NET,
+            &persona.did(),
+            publisher,
+            role,
+            1,
+            OnionV3Endpoint::from_public_key([endpoint_key; 32], 80).unwrap(),
+            sequence,
+            NOW - 1,
+            NOW + 600_000,
+        )
+        .unwrap();
+        LocatorBundle::new(&l, &persona.root_kel(), &publisher.kel()).unwrap()
+    }
+
+    fn endpoint_of(node: &AnonNode<Direct>, did: &did_mini::Did) -> OnionV3Endpoint {
+        node.inner()
+            .contacts
+            .get(&PersonaLabel::from_did(did).unwrap().hostname())
+            .unwrap()
+            .locator
+            .endpoint()
+            .clone()
+    }
+
+    #[test]
+    fn opening_a_persona_refreshes_its_contact_and_endorsements_from_what_the_publisher_serves() {
+        use crate::persona::Persona;
+        let mut p = Persona::create().unwrap();
+        let did = p.did();
+        let sign = |p: &Persona, t: &str| {
+            ObjectBuilder::new(ObjectType::POST)
+                .payload(Payload::Public(t.as_bytes().to_vec()))
+                .sign(&p.did(), p.publisher().unwrap())
+                .unwrap()
+        };
+        let old_post = sign(&p, "from the first publisher");
+        let old_kel = p.publisher_kel().unwrap();
+        p.revoke_publisher().unwrap();
+        p.replace_publisher().unwrap();
+        let new_post = sign(&p, "from the second publisher");
+
+        // The reader only has an early locator (sequence 1, one onion).
+        let v1 = locator_at(&p, 41, 1, ServiceRole::PublicRead);
+        // The publisher serves a newer one (sequence 2, a different onion) and
+        // the root's endorsement of the old post.
+        let v2 = locator_at(&p, 42, 2, ServiceRole::PublicRead);
+        let endorsement = p
+            .retirement_bundle(&old_kel.did(), std::slice::from_ref(old_post.id()), NOW)
+            .unwrap();
+
+        let publisher = node("evid-pub", "127.0.0.1:9");
+        publisher.set_profile(NetworkProfile::AnonymousOnly);
+        publisher.set_evidence(&v2, &[endorsement]).unwrap();
+        publisher
+            .replace_published(&did, vec![old_post.clone(), new_post.clone()], 600_000)
+            .unwrap();
+        let (addr, stop, service) = start_service(&publisher);
+
+        let reader = AnonNode::new(NET, dir("evid-read"), Direct(addr), clock).unwrap();
+        reader.add_contact(&v1).unwrap();
+        reader.set_profile(NetworkProfile::AnonymousOnly);
+        let link = |o: Option<&Object>| MininetLink {
+            persona: PersonaLabel::from_did(&did).unwrap(),
+            object: o.map(|o| o.id().clone()),
+        };
+        assert_eq!(
+            endpoint_of(&reader, &did),
+            OnionV3Endpoint::from_public_key([41; 32], 80).unwrap()
+        );
+        // The old post is not readable yet: no endorsement is known.
+        assert_eq!(
+            reader.read(&link(Some(&old_post))).unwrap_err(),
+            AnonError::NotApproved
+        );
+
+        // Opening the persona lists it *and* pulls the publisher's evidence.
+        assert_eq!(reader.read(&link(None)).unwrap().len(), 2);
+        assert_eq!(
+            endpoint_of(&reader, &did),
+            OnionV3Endpoint::from_public_key([42; 32], 80).unwrap(),
+            "the contact moved to the newer signed locator"
+        );
+        let shown = reader.read(&link(Some(&old_post))).unwrap();
+        assert!(shown[0].1.starts_with(HISTORICAL_MARKER), "{shown:?}");
+        assert_eq!(
+            reader.read(&link(Some(&new_post))).unwrap()[0].1,
+            "from the second publisher"
+        );
+        stop.store(true, Ordering::SeqCst);
+        service.join().unwrap();
+    }
+
+    #[test]
+    fn evidence_from_a_hostile_service_cannot_introduce_roll_back_or_replace_anything() {
+        use crate::persona::Persona;
+        let p = Persona::create().unwrap();
+        let did = p.did();
+        let post = ObjectBuilder::new(ObjectType::POST)
+            .payload(Payload::Public(b"hello".to_vec()))
+            .sign(&did, p.publisher().unwrap())
+            .unwrap();
+        let v2 = locator_at(&p, 42, 2, ServiceRole::PublicRead);
+        let other = Persona::create().unwrap();
+        let strangers = locator_at(&other, 77, 1, ServiceRole::PublicRead);
+        let replica = locator_at(&p, 43, 9, ServiceRole::Replica);
+        let older = locator_at(&p, 40, 1, ServiceRole::PublicRead);
+        let link = MininetLink {
+            persona: PersonaLabel::from_did(&did).unwrap(),
+            object: None,
+        };
+        let id = post.id().clone();
+        let attempt = |name: &str, evidence: EvidenceSet| {
+            let listing_id = id.clone();
+            let svc = scripted_service(move |_, req| match req {
+                PublicReadRequest::ListApproved { .. } => PublicReadResponse::Approved {
+                    ids: vec![listing_id.clone()],
+                    more: false,
+                },
+                _ => PublicReadResponse::Evidence(evidence.clone()),
+            });
+            let reader = AnonNode::new(NET, dir(name), Direct(svc.0), clock).unwrap();
+            reader.add_contact(&v2).unwrap();
+            reader.set_profile(NetworkProfile::AnonymousOnly);
+            let before = endpoint_of(&reader, &did);
+            let listing = reader.read(&link).unwrap();
+            assert_eq!(listing.len(), 1, "the listing itself still works");
+            let after = endpoint_of(&reader, &did);
+            assert_eq!(reader.contact_count(), 1, "{name}: nothing was added");
+            drop(reader);
+            let _ = svc.1.join();
+            (before, after)
+        };
+        let bytes = |b: &LocatorBundle| b.to_bytes().unwrap();
+        for (name, evidence) in [
+            (
+                "stranger",
+                EvidenceSet {
+                    locator: bytes(&strangers),
+                    retirements: vec![],
+                },
+            ),
+            (
+                "replica",
+                EvidenceSet {
+                    locator: bytes(&replica),
+                    retirements: vec![],
+                },
+            ),
+            (
+                "rollback",
+                EvidenceSet {
+                    locator: bytes(&older),
+                    retirements: vec![],
+                },
+            ),
+            (
+                "garbage",
+                EvidenceSet {
+                    locator: vec![9; 300],
+                    retirements: vec![vec![1; 50]; 3],
+                },
+            ),
+            ("empty", EvidenceSet::default()),
+        ] {
+            let (before, after) = attempt(&format!("hostile-{name}"), evidence);
+            assert_eq!(before, after, "{name}: the contact must not change");
         }
     }
 

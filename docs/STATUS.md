@@ -3363,7 +3363,7 @@ forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
 public service and the browser adapter, starts offline, prints a single-use
 launch URL and shuts down (killing Tor) when the owner presses Stop. While
 offline it starts nothing; enabling starts Tor, waits for its port, and stops the
-node with an error if Tor dies. 141 library tests plus 10 binary tests that drive
+node with an error if Tor dies. 158 library, 6 mutation and 15 binary tests that drive
 the real binary against **stand-in `tor` scripts**. **No live Tor test**; the node holds only publisher-level signing keys (`--signer`), the persona root
 is used only by the offline `mini-anon-owner` tool, approved posts are durable
 with a withdrawal tombstone, and locator sequences come from a durable counter
@@ -3372,3 +3372,64 @@ stand-in SOCKS path; revoked-publisher content needs a root-signed manifest;
 contacts load from files at start; no OS egress
 rules, vaults or URI handlers; supervision is Unix-only. No anonymity is
 claimed; unaudited.
+
+
+### `mini-anon` beta operations (D-0571; draft PR #448)
+
+An opt-in `--inbox DIR` allows the running reader to import bounded, strictly
+verified `.contact` locator files and `.retirement` proof bundles through the
+same node authorization/persistence rules used at startup. The browser remains
+limited to `status`, `read`, and `stop`; no remote discovery or direct
+network dialing is introduced. Scans are bounded, malformed/stale inputs
+refused, and an unavailable directory stops the node rather than pretending
+the contact import mechanism is healthy. Deleting a file does not revoke a
+previously verified contact: a fresher signed key history or locator is needed.
+
+An anonymous publisher refreshes the durable owner-approved public export
+every 12 hours, before the 24-hour view expires. If the owner opted into
+`--write-locator` and supplied a publisher-only signer, the same cadence
+atomically renews the signed locator with a durable monotonic sequence;
+operators must still deliver the new file to readers. A zero-object publication
+unpublishes instead of claiming an empty approved view. The publication
+journal rejects torn records, and a live owner holds an exclusive filesystem
+lock to prevent concurrent writers from overwriting withdrawals.
+
+**Open work for the anonymous node, in order (chief-engineer list):**
+
+1. **Real-Tor two-host harness** (P0, *blocked in the authoring sandbox: no
+   `tor` package and no route to the Tor network*): fresh bootstrap, onion
+   publication, remote read, loss and restoration of connectivity, shutdown;
+   Tor "ready" must mean bootstrapped and onion-reachable, not "process alive
+   and port open".
+2. **OS-level egress enforcement** (P0). *Partly evidenced:* the real binaries
+   under `strace -f` make no call beyond loopback and no resolver, netlink or
+   UDP call, offline or anonymous with owner flows, and a control run proves the
+   checker catches a leak. *Still open:* an enforced sandbox (firewall or
+   namespace) and a packet capture against a real Tor client.
+3. **Independent review and fuzzing** (P0). *Partly evidenced:* a deterministic
+   mutation suite over every untrusted decoder and the HTTP parser. *Still
+   open:* coverage-guided fuzzing, fault injection, and independent review of
+   the final head.
+4. **Typed integration with the existing `mini-app-service` Core and a real
+   vault or hardware-backed signer** (P1): one application authority, no
+   plaintext development key files.
+5. **Delivery of locators, key histories and retirement proofs** (P1).
+   *Partly done:* a publisher serves its own latest signed locator and the
+   root's retirement endorsements, and a reader opening its persona page folds
+   them in through the normal verification (publisher replacement and renewed
+   locators now reach readers with no file copying, and no central directory).
+   *Still open:* it only works while the reader's stored onion address still
+   answers (no way to find a publisher that moved), nothing is served while no
+   object is published, and there is no third-party or witnessed distribution.
+6. ~~Runtime withdrawal~~ **Done:** `mini-anon-owner withdraw` withdraws an
+   object from a running node (see D-0571). *Still open:* a compromise-recovery
+   UX (replacing a publisher needs the offline tool and a node restart).
+7. **`mininet://` URI handling, installer and onboarding** (P1).
+8. **Physical-device and multi-hop acceptance matrix** (P2; Android beta, #196,
+   #335).
+
+**Draft status only:** PR #448 requires full workspace fmt, clippy, tests,
+repository index regeneration, CI and independent review. This is **not**
+a live-Tor, anonymity, ordinary-browser-resolution, vault-security, or
+multi-device beta release claim. See D-0571 and PR #448 for the complete
+follow-up and operational limits.

@@ -688,6 +688,60 @@ fn owner_options_are_validated_and_a_reader_never_creates_keys() {
 }
 
 #[test]
+fn a_verified_inbox_imports_a_new_contact_without_restarting_the_node() {
+    use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicLocatorRequest, RootCustody};
+
+    let _serial = serial();
+    let s = setup("inbox-live", "#!/bin/sh\nexec sleep 60\n");
+    let inbox = s.dir.join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    // The operator explicitly enables the local inbox; the node still starts
+    // offline and no Tor process is launched.
+    let mut child = spawn(&s, &["--inbox", inbox.to_str().unwrap()]);
+    let session = login(&mut child);
+    assert!((session.command)("op=status").contains("contacts=0"));
+
+    // A second persona signs a canonical, self-contained locator bundle.
+    let root = RootCustody::create(&s.dir.join("cold/root")).unwrap();
+    root.export_signer(&s.dir.join("hot/signer")).unwrap();
+    let signer = OnlineSigner::open(&s.dir.join("hot/signer")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let locator = signer
+        .issue_public_locator(PublicLocatorRequest {
+            network_id: [7u8; 32],
+            endpoint: mini_anon::OnionV3Endpoint::from_public_key([23; 32], 80).unwrap(),
+            issued_at_ms: now,
+            expires_at_ms: now + 60_000,
+        })
+        .unwrap();
+    let path = inbox.join("friend.contact");
+    std::fs::write(&path, locator.to_bytes().unwrap()).unwrap();
+
+    // The browser command set remains status/read/stop. The separate operator
+    // inbox is polled and imports verified data without a browser mutation API.
+    let mut imported = false;
+    for _ in 0..60 {
+        if (session.command)("op=status").contains("contacts=1") {
+            imported = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        imported,
+        "the running node did not accept the signed locator"
+    );
+    assert!((session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut child).success());
+    drop(signer);
+    drop(root);
+    std::fs::remove_dir_all(&s.dir).unwrap();
+}
+
+#[test]
 fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let _serial = serial();
@@ -766,6 +820,9 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
             "from the second publisher",
             "--write-locator",
             locator.to_str().unwrap(),
+            // The publisher *offers* the root's endorsement to readers.
+            "--serve-retirement",
+            endorsement.to_str().unwrap(),
         ],
     );
     let s2 = login(&mut second);
@@ -778,7 +835,14 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
     assert_eq!(posts.len(), 2, "{:?}", s2.info);
     let new_link = posts.iter().find(|p| **p != old_link).unwrap().clone();
 
-    let read_with = |name: &str, extra: &[&str]| -> (String, String) {
+    let persona_link = s2
+        .info
+        .iter()
+        .find(|(k, _)| k == "persona")
+        .unwrap()
+        .1
+        .clone();
+    let read_with = |name: &str, extra: &[&str], open_persona_first: bool| -> (String, String) {
         let b = setup(name, "#!/bin/sh\nexec sleep 60\n");
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let fwd = {
@@ -791,6 +855,11 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
         let mut reader = spawn(&b, &args);
         let rs = login(&mut reader);
         let read = |link: &str| (rs.command)(&format!("op=read&link={}", encode_component(link)));
+        if open_persona_first {
+            // Opening the persona's page also pulls the publisher's signed
+            // locator and endorsements, verified like any imported file.
+            assert!(read(&persona_link).starts_with("HTTP/1.1 200"));
+        }
         let (old, new) = (read(&old_link), read(&new_link));
         assert!((rs.command)("op=stop").contains("\"stopped\":true"));
         assert!(wait_exit(&mut reader).success());
@@ -801,7 +870,7 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
     };
 
     // Without the endorsement: new content shows, old content does not.
-    let (old, new) = read_with("recover-r1", &[]);
+    let (old, new) = read_with("recover-r1", &[], false);
     assert!(
         new.starts_with("HTTP/1.1 200") && new.contains("from the second publisher"),
         "{new}"
@@ -811,6 +880,7 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
     let (old, new) = read_with(
         "recover-r2",
         &["--retirement", endorsement.to_str().unwrap()],
+        false,
     );
     assert!(new.starts_with("HTTP/1.1 200"), "{new}");
     assert!(old.starts_with("HTTP/1.1 200"), "{old}");
@@ -819,7 +889,365 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
         "{old}"
     );
 
+    // With no file at all: opening the persona's page makes the publisher's
+    // own served endorsement available, and the old content then shows.
+    let (old, new) = read_with("recover-r3", &[], true);
+    assert!(new.starts_with("HTTP/1.1 200"), "{new}");
+    assert!(
+        old.starts_with("HTTP/1.1 200") && old.contains("retired publisher"),
+        "served endorsement not applied: {old}"
+    );
+
     assert!((s2.command)("op=stop").contains("\"stopped\":true"));
     assert!(wait_exit(&mut second).success());
+    let _ = std::fs::remove_dir_all(&a.dir);
+}
+
+// ---------------------------------------------------------------------------
+// OS-level egress evidence.
+//
+// The inventory test scans source; this one watches the real process. The
+// binaries run under `strace -f` (children included: the supervised Tor
+// stand-in too) and every network-relevant system call is checked. It shows
+// what these processes actually asked the kernel to do in the scenarios below.
+// It is a trace of specific runs, not a sandbox, and it says nothing about a
+// real Tor client's own traffic.
+// ---------------------------------------------------------------------------
+
+fn have(tool: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", &format!("command -v {tool} >/dev/null")])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Network system calls in `log` that left (or tried to leave) loopback, or
+/// that open a resolver- or interface-discovery channel.
+fn egress_violations(log: &str) -> Vec<String> {
+    let loopback = |line: &str| {
+        line.contains("inet_addr(\"127.0.0.1\")") || line.contains("inet_pton(AF_INET6, \"::1\"")
+    };
+    let mut bad = Vec::new();
+    for line in log.lines() {
+        let l = line.trim();
+        let is_addressed = ["connect(", "bind(", "sendto(", "sendmsg(", "accept("]
+            .iter()
+            .any(|c| l.contains(c));
+        if is_addressed && (l.contains("AF_INET") || l.contains("AF_INET6")) && !loopback(l) {
+            // `accept` and `sendto` on a connected socket carry no address.
+            if !l.contains("sin_addr") && !l.contains("sin6_addr") {
+                continue;
+            }
+            // 0.0.0.0 is "every interface": not loopback either.
+            bad.push(l.to_string());
+        }
+        // Local-resolver and interface-discovery channels.
+        if l.contains("connect(") && l.contains("AF_UNIX") {
+            bad.push(l.to_string());
+        }
+        if l.contains("socket(") && (l.contains("AF_NETLINK") || l.contains("AF_PACKET")) {
+            bad.push(l.to_string());
+        }
+        if l.contains("socket(") && l.contains("SOCK_DGRAM") && l.contains("AF_INET") {
+            bad.push(l.to_string());
+        }
+    }
+    bad
+}
+
+fn trace_path(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "mini-anon-strace-{name}-{}.log",
+        std::process::id()
+    ))
+}
+
+/// Start the node under strace, writing the network trace to `log`.
+fn spawn_traced(s: &Setup, log: &std::path::Path, extra: &[&str]) -> Child {
+    Command::new("strace")
+        .args(["-f", "-qq", "-e", "trace=network", "-o"])
+        .arg(log)
+        .arg("--")
+        .arg(env!("CARGO_BIN_EXE_mini-anon-node"))
+        .args([
+            "--state-dir",
+            s.dir.join("state").to_str().unwrap(),
+            "--tor-bin",
+            s.tor.to_str().unwrap(),
+            "--tor-blake3",
+            &hex(&s.digest),
+            "--network-id",
+            &hex(&[7u8; 32]),
+            "--socks-port",
+            &s.socks.local_addr().unwrap().port().to_string(),
+            "--service-port",
+            "0",
+            "--ui-port",
+            "0",
+        ])
+        .args(extra)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn the_egress_checker_flags_real_leaks_so_a_clean_trace_means_something() {
+    let _serial = serial();
+    if !have("strace") || !have("nc") || !have("python3") {
+        eprintln!("skipped: strace, nc and python3 are needed");
+        return;
+    }
+    let log = trace_path("control");
+    // A deliberate connection to a documentation-range address (TEST-NET-1).
+    let _ = Command::new("strace")
+        .args(["-f", "-qq", "-e", "trace=network", "-o"])
+        .arg(&log)
+        .args(["--", "nc", "-w", "1", "192.0.2.1", "80"])
+        .stderr(Stdio::null())
+        .status();
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let bad = egress_violations(&text);
+    assert!(
+        bad.iter().any(|l| l.contains("192.0.2.1")),
+        "the checker missed a deliberate outbound connect: {text}"
+    );
+    // And loopback-only traffic is clean.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let _ = Command::new("strace")
+        .args(["-f", "-qq", "-e", "trace=network", "-o"])
+        .arg(&log)
+        .args([
+            "--",
+            "python3",
+            "-c",
+            &format!("import socket; socket.create_connection(('127.0.0.1', {port}), 2).close()"),
+        ])
+        .stderr(Stdio::null())
+        .status();
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(egress_violations(&text).is_empty(), "{text}");
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn an_offline_node_makes_no_network_syscall_beyond_loopback() {
+    let _serial = serial();
+    if !have("strace") {
+        eprintln!("skipped: strace is not installed");
+        return;
+    }
+    let s = setup("trace-offline", "#!/bin/sh\nexec sleep 60\n");
+    let log = trace_path("offline");
+    let mut child = spawn_traced(&s, &log, &[]);
+    let session = login(&mut child);
+    assert!((session.command)("op=status").contains("profile=offline"));
+    assert!((session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut child).success());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains("127.0.0.1"),
+        "the trace should at least show the loopback UI listener: {text}"
+    );
+    let bad = egress_violations(&text);
+    assert!(bad.is_empty(), "an offline node left loopback: {bad:?}");
+    // Offline means no public listener and no outbound dial at all: the only
+    // addressed calls are the UI listener's bind and the test's own requests.
+    assert!(
+        !text
+            .lines()
+            .any(|l| l.contains("connect(") && !l.contains("127.0.0.1")),
+        "{text}"
+    );
+    let _ = std::fs::remove_file(&log);
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+#[test]
+fn an_anonymous_publisher_with_tor_and_owner_flows_stays_on_loopback() {
+    let _serial = serial();
+    if !have("strace") {
+        eprintln!("skipped: strace is not installed");
+        return;
+    }
+    let host = mini_anon::OnionV3Endpoint::from_public_key([4; 32], 80)
+        .unwrap()
+        .hostname();
+    let script = format!(
+        "#!/bin/sh\nd=$(dirname \"$2\")\nmkdir -p \"$d/hidden-service\"\necho '{host}' > \"$d/hidden-service/hostname\"\nexec sleep 60\n"
+    );
+    let s = setup("trace-anon", &script);
+    let root = s.dir.join("cold/root.secret");
+    let signer = s.dir.join("hot/signer.secret");
+    owner_tool(&[
+        "create",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    let locator = s.dir.join("locator.bin");
+    let log = trace_path("anon");
+    let mut child = spawn_traced(
+        &s,
+        &log,
+        &[
+            "--enable-anonymous",
+            "--signer",
+            signer.to_str().unwrap(),
+            "--post",
+            "hello",
+            "--write-locator",
+            locator.to_str().unwrap(),
+        ],
+    );
+    let session = login(&mut child);
+    assert!((session.command)("op=status").contains("profile=anonymous-only"));
+    // A read of an unknown persona must be refused locally, not dialed.
+    let unknown = "mininet://bdyqfsaxytk6ptedgdhxuvorrt5guvtmqhfdyenyb6d3i7vylwxnhdta.mininet.alt/";
+    let r = (session.command)(&format!("op=read&link={}", encode_component(unknown)));
+    assert!(!r.starts_with("HTTP/1.1 200"), "{r}");
+    assert!((session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut child).success());
+    let text = std::fs::read_to_string(&log).unwrap();
+    let bad = egress_violations(&text);
+    assert!(
+        bad.is_empty(),
+        "the anonymous node left loopback: {bad:?}\n{text}"
+    );
+    let _ = std::fs::remove_file(&log);
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+#[test]
+fn a_running_node_withdraws_an_object_on_request_without_a_restart() {
+    let _serial = serial();
+    let host = mini_anon::OnionV3Endpoint::from_public_key([4; 32], 80)
+        .unwrap()
+        .hostname();
+    let script = format!(
+        "#!/bin/sh\nd=$(dirname \"$2\")\nmkdir -p \"$d/hidden-service\"\necho '{host}' > \"$d/hidden-service/hostname\"\nexec sleep 60\n"
+    );
+    let a = setup("runtime-withdraw", &script);
+    let (root, signer) = (
+        a.dir.join("cold/root.secret"),
+        a.dir.join("hot/signer.secret"),
+    );
+    owner_tool(&[
+        "create",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    let mut node = spawn(
+        &a,
+        &[
+            "--enable-anonymous",
+            "--signer",
+            signer.to_str().unwrap(),
+            "--post",
+            "keep me",
+            "--post",
+            "withdraw me",
+        ],
+    );
+    let session = login(&mut node);
+    let posts: Vec<String> = session
+        .info
+        .iter()
+        .filter(|(k, _)| k == "post")
+        .map(|(_, v)| v.clone())
+        .collect();
+    assert_eq!(posts.len(), 2);
+    let ids: Vec<String> = posts
+        .iter()
+        .map(|p| p.rsplit('/').next().unwrap().to_string())
+        .collect();
+
+    // What the public service lists, asked the way a remote reader would.
+    let persona = {
+        let secrets =
+            mini_anon::SignerSecrets::from_bytes(&std::fs::read(&signer).unwrap()).unwrap();
+        did_mini::Kel::from_bytes(&secrets.root_kel).unwrap().did()
+    };
+    let service = session.service.unwrap();
+    let listing = || -> Vec<String> {
+        use mini_bearer::Bearer;
+        let stream = TcpStream::connect(("127.0.0.1", service)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut b = mini_bearer::TcpBearer::from_stream(stream).unwrap();
+        b.send(
+            &mini_anon::PublicReadRequest::ListApproved {
+                persona: persona.clone(),
+                after: None,
+            }
+            .to_bytes()
+            .unwrap(),
+        )
+        .unwrap();
+        match mini_anon::PublicReadResponse::from_bytes(&b.recv().unwrap()).unwrap() {
+            mini_anon::PublicReadResponse::Approved { ids, .. } => {
+                ids.iter().map(|i| i.as_str().to_string()).collect()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let mut before = listing();
+    before.sort();
+    let mut want = ids.clone();
+    want.sort();
+    assert_eq!(before, want);
+
+    // Withdraw one while the node runs.
+    let out = owner_tool(&[
+        "withdraw",
+        "--state-dir",
+        a.dir.join("state").to_str().unwrap(),
+        "--object",
+        &ids[1],
+    ]);
+    assert!(out.contains("requested:"), "{out}");
+    let started = std::time::Instant::now();
+    let mut after = listing();
+    while after.contains(&ids[1]) && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+        after = listing();
+    }
+    assert_eq!(
+        after,
+        vec![ids[0].clone()],
+        "withdrawn within {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !a.dir
+            .join("state/withdrawals")
+            .join(format!("{}.withdraw", ids[1]))
+            .exists(),
+        "the request is consumed"
+    );
+    assert!((session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut node).success());
+
+    // Durable: a restart does not bring it back, and re-posting is not needed.
+    let mut again = spawn(
+        &a,
+        &["--enable-anonymous", "--signer", signer.to_str().unwrap()],
+    );
+    let s2 = login(&mut again);
+    let after_restart: Vec<&String> = s2
+        .info
+        .iter()
+        .filter(|(k, _)| k == "post")
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(after_restart, vec![&posts[0]]);
+    assert!((s2.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut again).success());
     let _ = std::fs::remove_dir_all(&a.dir);
 }
