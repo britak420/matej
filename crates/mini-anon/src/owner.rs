@@ -244,17 +244,18 @@ impl OnlineSigner {
         {
             return false;
         }
-        if self.root_kel.len() > other.root_kel.len() {
-            // SignerSecrets::restore already verified that the candidate's
-            // publisher is delegated by this newer, internally valid root.
-            return true;
-        }
-        self.publisher.did() == other.publisher.did()
-            && self
+        if self.publisher.did() == other.publisher.did() {
+            // A root rotation does not authorize rolling the *same* device
+            // back to an old publisher KEL. Both histories must advance.
+            return self
                 .publisher
                 .kel()
                 .events()
-                .starts_with(other.publisher.kel().events())
+                .starts_with(other.publisher.kel().events());
+        }
+        // A different publisher can only arrive through a genuine root
+        // advancement that delegated it and revoked the old authority.
+        self.root_kel.len() > other.root_kel.len()
     }
 
     fn seq_path(&self, network_id: &[u8; 32]) -> PathBuf {
@@ -358,13 +359,15 @@ impl SignerHistoryPin {
         }
         // Root advancement can legitimately install a different publisher.
         // Without a root advancement, the publisher must extend exactly.
-        signer.root_kel.len() > self.root_kel.len()
-            || (signer.publisher.did() == self.publisher_kel.did()
-                && signer
-                    .publisher
-                    .kel()
-                    .events()
-                    .starts_with(self.publisher_kel.events()))
+        if signer.publisher.did() == self.publisher_kel.did() {
+            signer
+                .publisher
+                .kel()
+                .events()
+                .starts_with(self.publisher_kel.events())
+        } else {
+            signer.root_kel.len() > self.root_kel.len()
+        }
     }
 
     fn bytes(&self) -> Result<Vec<u8>> {
@@ -730,6 +733,43 @@ mod tests {
             .verify_object(&old, &root_kel, &back.publisher_kel)
             .is_ok());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_new_root_history_cannot_roll_back_the_same_publisher_device() {
+        let d = dir("device-rollback");
+        let path = d.join("hot/signer");
+        let mut persona = crate::Persona::create().unwrap();
+        let stale_device = persona.signer_secrets().unwrap();
+
+        // Advance the publisher's own KEL before trusting it.
+        persona.rotate_publisher().unwrap();
+        let trusted = OnlineSigner::from_file_bytes(
+            &path,
+            &persona.signer_secrets().unwrap().to_bytes().unwrap(),
+        )
+        .unwrap();
+
+        // A legitimate root rotation advances root KEL without changing
+        // the publisher's identity. Mixing that new root with the old
+        // publisher's keys/history still restores, but must be refused as a
+        // rollback of a different (independent) KEL.
+        persona.rotate_root().unwrap();
+        let mut newer_root_stale_device = persona.signer_secrets().unwrap();
+        newer_root_stale_device.publisher_kel = stale_device.publisher_kel;
+        newer_root_stale_device.publisher_current = stale_device.publisher_current;
+        newer_root_stale_device.publisher_next = stale_device.publisher_next;
+        let candidate = OnlineSigner::from_file_bytes(
+            &path,
+            &newer_root_stale_device.to_bytes().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(candidate.publisher_did(), trusted.publisher_did());
+        assert!(candidate.root_kel.len() > trusted.root_kel.len());
+        assert!(candidate.root_kel.events().starts_with(trusted.root_kel.events()));
+        assert!(!candidate.at_least_as_recent_as(&trusted));
+        assert!(!SignerHistoryPin::from_signer(&trusted).accepts(&candidate));
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
