@@ -118,11 +118,25 @@ pub fn apply_withdrawals<C: AnonymousConnector>(
     persona: &Did,
     ttl_ms: u64,
 ) -> Result<usize> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
+    // The consumer checks the directory too, not only the tool that writes to
+    // it: a symlinked directory, or one anybody else can write to, could feed
+    // this node withdrawals from someone who is not its owner.
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e.into()),
     };
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return Err(AnonError::CapabilityDenied);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o022 != 0 {
+            return Err(AnonError::CapabilityDenied);
+        }
+    }
+    let entries = std::fs::read_dir(dir)?;
     let mut pending = Vec::new();
     let mut examined = 0usize;
     for entry in entries {
@@ -543,6 +557,69 @@ mod tests {
             node.public_host().current(clock).unwrap().0.ids(),
             vec![posts[5].id().clone()]
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_consuming_side_also_refuses_a_symlinked_or_shared_writable_request_directory() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = dir("consumer-dir");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        root.export_signer(&d.join("hot/signer")).unwrap();
+        let signer = OnlineSigner::open(&d.join("hot/signer")).unwrap();
+        let post = signer
+            .compose_public_post(PublicPostRequest {
+                text: "keep".to_string(),
+                timestamp_ms: NOW,
+            })
+            .unwrap();
+        let store = PublicationStore::open(&d.join("published")).unwrap();
+        store.approve(&post).unwrap();
+        let node = AnonNode::new(NET, d.join("node"), NoNetwork, clock).unwrap();
+        node.set_profile(crate::NetworkProfile::AnonymousOnly);
+        refresh_approved(&node, &store, &signer.persona(), 100_000).unwrap();
+
+        // A real request sits in a directory someone else swapped for a symlink.
+        let real = d.join("elsewhere");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            real.join(format!("{}.withdraw", post.id().as_str())),
+            b"withdraw\n",
+        )
+        .unwrap();
+        let link = d.join("withdrawals");
+        symlink(&real, &link).unwrap();
+        assert_eq!(
+            apply_withdrawals(&link, &node, &store, &signer.persona(), 100_000).unwrap_err(),
+            AnonError::CapabilityDenied
+        );
+        // A directory writable by group or others is refused as well.
+        std::fs::remove_file(&link).unwrap();
+        std::fs::create_dir_all(&link).unwrap();
+        std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o772)).unwrap();
+        std::fs::write(
+            link.join(format!("{}.withdraw", post.id().as_str())),
+            b"withdraw\n",
+        )
+        .unwrap();
+        assert_eq!(
+            apply_withdrawals(&link, &node, &store, &signer.persona(), 100_000).unwrap_err(),
+            AnonError::CapabilityDenied
+        );
+        // Nothing was acted on: the object is still approved and the request stays.
+        assert_eq!(store.approved_ids().unwrap(), vec![post.id().clone()]);
+        assert!(link
+            .join(format!("{}.withdraw", post.id().as_str()))
+            .exists());
+        // Owner-only, it works.
+        std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            apply_withdrawals(&link, &node, &store, &signer.persona(), 100_000).unwrap(),
+            1
+        );
+        drop(node);
+        drop(store);
         std::fs::remove_dir_all(d).unwrap();
     }
 }
