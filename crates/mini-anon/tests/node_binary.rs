@@ -933,6 +933,16 @@ fn egress_violations(log: &str) -> Vec<String> {
         let is_addressed = ["connect(", "bind(", "sendto(", "sendmsg(", "accept("]
             .iter()
             .any(|c| l.contains(c));
+        // A TCP connect to a loopback resolver is not harmless: the local
+        // resolver can forward DNS outside the process. The existing UDP and
+        // AF_UNIX checks do not cover DNS-over-TCP on localhost.
+        if (l.contains("connect(") || l.contains("sendto(") || l.contains("sendmsg("))
+            && (l.contains("AF_INET") || l.contains("AF_INET6"))
+            && (l.contains("sin_port=htons(53)") || l.contains("sin6_port=htons(53)"))
+        {
+            bad.push(l.to_string());
+            continue;
+        }
         if is_addressed && (l.contains("AF_INET") || l.contains("AF_INET6")) && !loopback(l) {
             // `accept` and `sendto` on a connected socket carry no address.
             if !l.contains("sin_addr") && !l.contains("sin6_addr") {
@@ -990,6 +1000,33 @@ fn spawn_traced(s: &Setup, log: &std::path::Path, extra: &[&str]) -> Child {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap()
+}
+
+#[test]
+fn the_egress_checker_refuses_local_resolver_and_remote_socket_traces_without_strace() {
+    // This parser-level control must run on CI hosts even when strace, nc,
+    // Tor and network access are not installed.
+    let allowed = [
+        r#"bind(3, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0"#,
+        r#"connect(4, {sa_family=AF_INET, sin_port=htons(9050), sin_addr=inet_addr("127.0.0.1")}, 16) = 0"#,
+        "accept(3, NULL, NULL) = 4",
+    ]
+    .join("\n");
+    assert!(egress_violations(&allowed).is_empty(), "{allowed}");
+
+    for violation in [
+        r#"connect(4, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("192.0.2.1")}, 16) = -1"#,
+        r#"connect(4, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0"#,
+        r#"connect(4, {sa_family=AF_INET6, sin6_port=htons(53), inet_pton(AF_INET6, "::1", &sin6_addr)}, 28) = 0"#,
+        r#"connect(4, {sa_family=AF_UNIX, sun_path="/run/systemd/resolve/io.systemd.Resolve"}, 110) = 0"#,
+        "socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE) = 4",
+        "socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, IPPROTO_UDP) = 4",
+    ] {
+        assert!(
+            !egress_violations(violation).is_empty(),
+            "a disallowed trace must not be silently accepted: {violation}"
+        );
+    }
 }
 
 #[test]
