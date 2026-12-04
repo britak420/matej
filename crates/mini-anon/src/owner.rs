@@ -27,6 +27,8 @@ use std::sync::{Mutex, MutexGuard};
 use did_mini::{Controller, Did, Kel};
 use mini_objects::{Object, ObjectBuilder, ObjectType, Payload};
 
+use crate::codec::{Reader, Writer};
+
 use crate::locator::{
     LocatorBundle, ServiceLocatorV1, ServiceRole, MAX_LOCATOR_LIFETIME_MS as LOCATOR_PROTOCOL_MAX,
 };
@@ -228,22 +230,39 @@ impl OnlineSigner {
         self.publisher.did()
     }
 
-    /// Whether `self` is at least as recent as `other` for the same persona:
-    /// a longer root history, or the same root history with the same
-    /// publisher at an equal or longer key history. Used to refuse a replayed
-    /// older signer file (it could resurrect a revoked publisher).
+    /// Whether `self` is a verifiable *continuation* of the signer already
+    /// trusted. Length alone is not freshness: restoring an old offline root
+    /// backup can produce a valid but divergent KEL with MORE events, including
+    /// a delegate that the current root history has already revoked.
+    ///
+    /// The new root history must contain the entire previous history as an
+    /// exact event prefix. When root history is unchanged, publisher history
+    /// must likewise extend the currently trusted publisher, never fork.
     fn at_least_as_recent_as(&self, other: &OnlineSigner) -> bool {
-        if self.persona != other.persona {
+        if self.persona != other.persona
+            || !self.root_kel.events().starts_with(other.root_kel.events())
+        {
             return false;
         }
-        match self.root_kel.len().cmp(&other.root_kel.len()) {
-            std::cmp::Ordering::Greater => true,
-            std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => {
-                self.publisher.did() == other.publisher.did()
-                    && self.publisher.kel().len() >= other.publisher.kel().len()
-            }
+        if self.publisher.did() == other.publisher.did() {
+            // A root rotation does not authorize rolling the *same* device
+            // back to an old publisher KEL. Both histories must advance.
+            return self
+                .publisher
+                .kel()
+                .events()
+                .starts_with(other.publisher.kel().events());
         }
+        // A different publisher can only arrive through an authentic root
+        // continuation that revoked the old publisher. A root could otherwise
+        // delegate a second valid SIGN|POST device without revoking the first;
+        // merely verifying the new device's delegation would not enforce
+        // the persona's single-publisher recovery invariant.
+        self.root_kel.len() > other.root_kel.len()
+            && crate::persona::was_delegated_then_revoked(
+                &self.root_kel,
+                &other.publisher.kel(),
+            )
     }
 
     fn seq_path(&self, network_id: &[u8; 32]) -> PathBuf {
@@ -318,6 +337,105 @@ impl OwnerAuthority for OnlineSigner {
     }
 }
 
+/// Persisted *public* signer history: a restart must reject a replayed
+/// signer file even after the in-memory SignerSlot was discarded. This is a
+/// rollback checkpoint, not a vault and not protection against an attacker who
+/// can replace both the signer and its checkpoint files.
+const SIGNER_PIN_MAGIC: &[u8] = b"mini-anon/trusted-signer-history/v1\0";
+const MAX_TRUST_KEL_BYTES: usize = 512 * 1024;
+
+#[derive(Debug)]
+struct SignerHistoryPin {
+    root_kel: Kel,
+    publisher_kel: Kel,
+}
+
+impl SignerHistoryPin {
+    fn from_signer(signer: &OnlineSigner) -> Self {
+        Self {
+            root_kel: signer.root_kel.clone(),
+            publisher_kel: signer.publisher.kel(),
+        }
+    }
+
+    fn accepts(&self, signer: &OnlineSigner) -> bool {
+        if self.root_kel.did() != signer.persona
+            || !signer.root_kel.events().starts_with(self.root_kel.events())
+        {
+            return false;
+        }
+        // Root advancement can legitimately install a different publisher.
+        // Without a root advancement, the publisher must extend exactly.
+        if signer.publisher.did() == self.publisher_kel.did() {
+            signer
+                .publisher
+                .kel()
+                .events()
+                .starts_with(self.publisher_kel.events())
+        } else {
+            signer.root_kel.len() > self.root_kel.len()
+                && crate::persona::was_delegated_then_revoked(
+                    &signer.root_kel,
+                    &self.publisher_kel,
+                )
+        }
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>> {
+        let mut writer = Writer::new();
+        writer.raw(SIGNER_PIN_MAGIC);
+        writer.bytes(&self.root_kel.to_bytes())?;
+        writer.bytes(&self.publisher_kel.to_bytes())?;
+        Ok(writer.finish())
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let mut reader = Reader::new(bytes);
+        if reader.take(SIGNER_PIN_MAGIC.len())? != SIGNER_PIN_MAGIC {
+            return Err(AnonError::Malformed);
+        }
+        let root_kel = Kel::from_bytes(reader.bytes(MAX_TRUST_KEL_BYTES)?)?;
+        let publisher_kel = Kel::from_bytes(reader.bytes(MAX_TRUST_KEL_BYTES)?)?;
+        if !reader.finished() {
+            return Err(AnonError::TrailingBytes);
+        }
+        root_kel.verify()?;
+        publisher_kel.verify()?;
+        Ok(Self {
+            root_kel,
+            publisher_kel,
+        })
+    }
+}
+
+/// Adjacent to the signer, but not part of its key-bearing format. The file
+/// contains *only* canonical, verified public key histories.
+fn signer_pin_path(signer_path: &Path) -> PathBuf {
+    let mut name = signer_path.as_os_str().to_os_string();
+    name.push(".trusted-kel");
+    PathBuf::from(name)
+}
+
+fn load_signer_pin(path: &Path) -> Result<Option<SignerHistoryPin>> {
+    use std::io::Read;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_SECRET_FILE_BYTES).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 >= MAX_SECRET_FILE_BYTES {
+        return Err(AnonError::LimitExceeded);
+    }
+    Ok(Some(SignerHistoryPin::decode(&bytes)?))
+}
+
+fn save_signer_pin(path: &Path, signer: &OnlineSigner) -> Result<()> {
+    mini_durable::atomic_replace(path, &SignerHistoryPin::from_signer(signer).bytes()?)?;
+    Ok(())
+}
+
 /// An [`OnlineSigner`] that follows its file: when the offline tool replaces
 /// the publisher and rewrites the signer file, a running node adopts it without
 /// a restart. A new file is accepted only if it is for the **same persona**,
@@ -355,6 +473,22 @@ impl SignerSlot {
     pub fn open(path: &Path) -> Result<Self> {
         let bytes = read_secret_file(path)?;
         let signer = OnlineSigner::from_file_bytes(path, &bytes)?;
+        let pin_path = signer_pin_path(path);
+        match load_signer_pin(&pin_path)? {
+            Some(pin) if !pin.accepts(&signer) => return Err(AnonError::Rollback),
+            // An operator may have replaced the publisher while this node
+            // was offline. The new signer is already a verified continuation;
+            // pin it *now*, before startup succeeds. Otherwise another restart
+            // could replay the old checkpoint's still-trusted publisher.
+            Some(pin)
+                if pin.root_kel != signer.root_kel
+                    || pin.publisher_kel != signer.publisher.kel() =>
+            {
+                save_signer_pin(&pin_path, &signer)?;
+            }
+            Some(_) => {}
+            None => save_signer_pin(&pin_path, &signer)?,
+        }
         Ok(Self {
             path: path.to_path_buf(),
             current: Mutex::new(std::sync::Arc::new(signer)),
@@ -376,19 +510,31 @@ impl SignerSlot {
     pub fn reload_if_changed(&self) -> Result<SignerReload> {
         let bytes = read_secret_file(&self.path)?;
         let d = digest(&bytes);
-        {
-            let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
-            if *seen == d {
-                return Ok(SignerReload::Unchanged);
-            }
-            *seen = d;
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        if *seen == d {
+            return Ok(SignerReload::Unchanged);
         }
-        let candidate = OnlineSigner::from_file_bytes(&self.path, &bytes)?;
+        // Refused, untrusted bytes can be cached to avoid repeated hostile
+        // parsing. A valid update whose *durability* failed must NOT be
+        // cached: the next poll must retry the exact same bytes.
+        let candidate = match OnlineSigner::from_file_bytes(&self.path, &bytes) {
+            Ok(candidate) => candidate,
+            Err(e) => {
+                *seen = d;
+                return Err(e);
+            }
+        };
         let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
         if !candidate.at_least_as_recent_as(&current) {
+            *seen = d;
             return Err(AnonError::Rollback);
         }
+        // Commit the public trust checkpoint before adopting the new signer.
+        // Leave 'seen' unchanged if the write fails so recovery remains
+        // retryable after a transient full disk or temporary I/O error.
+        save_signer_pin(&signer_pin_path(&self.path), &candidate)?;
         *current = std::sync::Arc::new(candidate);
+        *seen = d;
         Ok(SignerReload::Adopted)
     }
 }
@@ -597,6 +743,226 @@ mod tests {
             .manifest
             .verify_object(&old, &root_kel, &back.publisher_kel)
             .is_ok());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_second_delegated_publisher_without_revoking_the_first_is_not_a_recovery() {
+        let path = dir("double-delegate").join("hot/signer");
+        let mut root = Controller::incept_single_from_seeds(&[61; 32], &[62; 32]).unwrap();
+        let a = Controller::incept_device_single_from_seeds(
+            &root.did(),
+            &[63; 32],
+            &[64; 32],
+        )
+        .unwrap();
+        root.delegate_device(&a.did(), Capabilities::SIGN.with(Capabilities::POST))
+            .unwrap();
+        let (current_a, next_a) = a.export_current_and_next_keys_for_storage();
+        let original = SignerSecrets {
+            root_kel: root.kel().to_bytes(),
+            publisher_kel: a.kel().to_bytes(),
+            publisher_current: current_a,
+            publisher_next: next_a,
+            retired_publisher_kels: Vec::new(),
+        };
+        let old = OnlineSigner::from_file_bytes(&path, &original.to_bytes().unwrap()).unwrap();
+
+        // The root delegates B, but *does not revoke A*. Each KEL is
+        // individually genuine and B's delegation is valid. Adopting B as a
+        // recovery here would silently leave two live publisher authorities.
+        let b = Controller::incept_device_single_from_seeds(
+            &root.did(),
+            &[65; 32],
+            &[66; 32],
+        )
+        .unwrap();
+        root.delegate_device(&b.did(), Capabilities::SIGN.with(Capabilities::POST))
+            .unwrap();
+        let (current_b, next_b) = b.export_current_and_next_keys_for_storage();
+        let invalid_recovery = SignerSecrets {
+            root_kel: root.kel().to_bytes(),
+            publisher_kel: b.kel().to_bytes(),
+            publisher_current: current_b,
+            publisher_next: next_b,
+            retired_publisher_kels: Vec::new(),
+        };
+        let candidate =
+            OnlineSigner::from_file_bytes(&path, &invalid_recovery.to_bytes().unwrap()).unwrap();
+        assert_eq!(candidate.persona(), old.persona());
+        assert!(candidate.root_kel.events().starts_with(old.root_kel.events()));
+        assert!(candidate.root_kel.len() > old.root_kel.len());
+        assert!(!candidate.at_least_as_recent_as(&old));
+        assert!(!SignerHistoryPin::from_signer(&old).accepts(&candidate));
+    }
+
+    #[test]
+    fn a_new_root_history_cannot_roll_back_the_same_publisher_device() {
+        let d = dir("device-rollback");
+        let path = d.join("hot/signer");
+        let mut persona = crate::Persona::create().unwrap();
+        let stale_device = persona.signer_secrets().unwrap();
+
+        // Advance the publisher's own KEL before trusting it.
+        persona.rotate_publisher().unwrap();
+        let trusted = OnlineSigner::from_file_bytes(
+            &path,
+            &persona.signer_secrets().unwrap().to_bytes().unwrap(),
+        )
+        .unwrap();
+
+        // A legitimate root rotation advances root KEL without changing
+        // the publisher's identity. Mixing that new root with the old
+        // publisher's keys/history still restores, but must be refused as a
+        // rollback of a different (independent) KEL.
+        persona.rotate_root().unwrap();
+        let mut newer_root_stale_device = persona.signer_secrets().unwrap();
+        newer_root_stale_device.publisher_kel = stale_device.publisher_kel;
+        newer_root_stale_device.publisher_current = stale_device.publisher_current;
+        newer_root_stale_device.publisher_next = stale_device.publisher_next;
+        let candidate = OnlineSigner::from_file_bytes(
+            &path,
+            &newer_root_stale_device.to_bytes().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(candidate.publisher_did(), trusted.publisher_did());
+        assert!(candidate.root_kel.len() > trusted.root_kel.len());
+        assert!(candidate.root_kel.events().starts_with(trusted.root_kel.events()));
+        assert!(!candidate.at_least_as_recent_as(&trusted));
+        assert!(!SignerHistoryPin::from_signer(&trusted).accepts(&candidate));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_longer_but_forked_root_history_cannot_replace_the_trusted_signer() {
+        let d = dir("forked-root");
+        let root_path = d.join("cold/root.secret");
+        let signer_path = d.join("hot/signer.secret");
+        let backup_path = d.join("backup/root.secret");
+        let root = RootCustody::create(&root_path).unwrap();
+        root.export_signer(&signer_path).unwrap();
+        mini_durable::create_dir_all(backup_path.parent().unwrap()).unwrap();
+        std::fs::copy(&root_path, &backup_path).unwrap();
+
+        // Establish a trusted branch of the persona's root key history.
+        root.replace_publisher().unwrap();
+        root.export_signer(&signer_path).unwrap();
+        let slot = SignerSlot::open(&signer_path).unwrap();
+        let trusted = slot.current();
+        let trusted_publisher = trusted.publisher_did();
+        let trusted_history = trusted.root_kel.clone();
+        drop(trusted);
+
+        // Independently restore a pre-rotation root backup and create a
+        // different, longer *valid* history from the same DID. Event count
+        // must never outrank previously authenticated revocation evidence.
+        let restored = RootCustody::open(&backup_path).unwrap();
+        restored.replace_publisher().unwrap();
+        restored.replace_publisher().unwrap();
+        restored.export_signer(&signer_path).unwrap();
+        let forked = OnlineSigner::open(&signer_path).unwrap();
+        assert_eq!(forked.persona(), slot.persona());
+        assert!(forked.root_kel.len() > trusted_history.len());
+        assert!(!forked
+            .root_kel
+            .events()
+            .starts_with(trusted_history.events()));
+        assert_eq!(slot.reload_if_changed().unwrap_err(), AnonError::Rollback);
+        assert_eq!(slot.current().publisher_did(), trusted_publisher);
+
+        // A genuine extension of the *trusted* history still adopts normally.
+        root.replace_publisher().unwrap();
+        root.export_signer(&signer_path).unwrap();
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Adopted);
+        assert_ne!(slot.current().publisher_did(), trusted_publisher);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_trust_checkpoint_is_retried_without_changing_signer() {
+        let d = dir("checkpoint-write-retry");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        let path = d.join("hot/signer");
+        root.export_signer(&path).unwrap();
+        let slot = SignerSlot::open(&path).unwrap();
+        let old = slot.current().publisher_did();
+        root.replace_publisher().unwrap();
+        root.export_signer(&path).unwrap();
+
+        // Simulate a filesystem write failure, not an invalid signer. The
+        // atomic rename cannot replace a directory with a regular file.
+        let pin = signer_pin_path(&path);
+        let backup = d.join("hot/pin-backup");
+        std::fs::rename(&pin, &backup).unwrap();
+        std::fs::create_dir(&pin).unwrap();
+        assert!(slot.reload_if_changed().is_err());
+        assert_eq!(slot.current().publisher_did(), old);
+        // Same new signer bytes must still be retried, not marked as seen.
+        assert!(slot.reload_if_changed().is_err());
+
+        std::fs::remove_dir(&pin).unwrap();
+        std::fs::rename(&backup, &pin).unwrap();
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Adopted);
+        assert_ne!(slot.current().publisher_did(), old);
+        drop(slot);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_signer_replaced_while_offline_advances_the_durable_pin_at_startup() {
+        let d = dir("offline-replacement");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        let path = d.join("hot/signer");
+        root.export_signer(&path).unwrap();
+        let old = std::fs::read(&path).unwrap();
+        let first = SignerSlot::open(&path).unwrap();
+        let previous = first.current().publisher_did();
+        drop(first);
+
+        // The offline owner changes the signer while no node is running.
+        root.replace_publisher().unwrap();
+        root.export_signer(&path).unwrap();
+        let second = SignerSlot::open(&path).unwrap();
+        assert_ne!(second.current().publisher_did(), previous);
+        drop(second);
+
+        // A later restart cannot use the original signer, even though no
+        // live SignerSlot ever observed the first transition.
+        std::fs::write(&path, old).unwrap();
+        assert_eq!(SignerSlot::open(&path).err().unwrap(), AnonError::Rollback);
+        root.export_signer(&path).unwrap();
+        assert!(SignerSlot::open(&path).is_ok());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_replayed_signer_file_remains_rejected_across_a_process_restart() {
+        let d = dir("restart-pin");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        let path = d.join("hot/signer");
+        root.export_signer(&path).unwrap();
+        let initial_file = std::fs::read(&path).unwrap();
+        let slot = SignerSlot::open(&path).unwrap();
+        assert!(signer_pin_path(&path).exists());
+        root.replace_publisher().unwrap();
+        root.export_signer(&path).unwrap();
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Adopted);
+        let adopted = slot.current().publisher_did();
+        drop(slot);
+
+        // A genuine process restart has no in-memory state. The public KEL
+        // pin must still detect a pre-revocation signer rollback.
+        std::fs::write(&path, &initial_file).unwrap();
+        assert_eq!(SignerSlot::open(&path).err().unwrap(), AnonError::Rollback);
+        root.export_signer(&path).unwrap();
+        let reopened = SignerSlot::open(&path).unwrap();
+        assert_eq!(reopened.current().publisher_did(), adopted);
+        drop(reopened);
+
+        // A corrupted checkpoint must fail closed instead of silently being
+        // treated as a first run with no previous trusted history.
+        std::fs::write(signer_pin_path(&path), b"corrupt").unwrap();
+        assert!(SignerSlot::open(&path).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 
