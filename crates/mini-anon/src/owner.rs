@@ -462,6 +462,16 @@ impl SignerSlot {
         let pin_path = signer_pin_path(path);
         match load_signer_pin(&pin_path)? {
             Some(pin) if !pin.accepts(&signer) => return Err(AnonError::Rollback),
+            // An operator may have replaced the publisher while this node
+            // was offline. The new signer is already a verified continuation;
+            // pin it *now*, before startup succeeds. Otherwise another restart
+            // could replay the old checkpoint's still-trusted publisher.
+            Some(pin)
+                if pin.root_kel != signer.root_kel
+                    || pin.publisher_kel != signer.publisher.kel() =>
+            {
+                save_signer_pin(&pin_path, &signer)?;
+            }
             Some(_) => {}
             None => save_signer_pin(&pin_path, &signer)?,
         }
@@ -794,6 +804,33 @@ mod tests {
         assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Adopted);
         assert_ne!(slot.current().publisher_did(), old);
         drop(slot);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_signer_replaced_while_offline_advances_the_durable_pin_at_startup() {
+        let d = dir("offline-replacement");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        let path = d.join("hot/signer");
+        root.export_signer(&path).unwrap();
+        let old = std::fs::read(&path).unwrap();
+        let first = SignerSlot::open(&path).unwrap();
+        let previous = first.current().publisher_did();
+        drop(first);
+
+        // The offline owner changes the signer while no node is running.
+        root.replace_publisher().unwrap();
+        root.export_signer(&path).unwrap();
+        let second = SignerSlot::open(&path).unwrap();
+        assert_ne!(second.current().publisher_did(), previous);
+        drop(second);
+
+        // A later restart cannot use the original signer, even though no
+        // live SignerSlot ever observed the first transition.
+        std::fs::write(&path, old).unwrap();
+        assert_eq!(SignerSlot::open(&path).err().unwrap(), AnonError::Rollback);
+        root.export_signer(&path).unwrap();
+        assert!(SignerSlot::open(&path).is_ok());
         std::fs::remove_dir_all(d).unwrap();
     }
 
