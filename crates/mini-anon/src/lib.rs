@@ -85,7 +85,10 @@ pub use locator::{
     LocatorBundle, LocatorPins, ServiceLocatorV1, ServiceRole, VerifiedServiceLocator,
     MAX_BUNDLE_BYTES,
 };
-pub use maintenance::{refresh_approved, renew_locator, RENEW_INTERVAL};
+pub use maintenance::{
+    apply_withdrawals, refresh_approved, renew_locator, request_withdrawal, withdrawal_dir,
+    RENEW_INTERVAL,
+};
 pub use mini_objects::ObjectId;
 pub use name::{MininetLink, PersonaLabel, Petnames};
 pub use node::{

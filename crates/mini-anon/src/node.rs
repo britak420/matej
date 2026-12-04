@@ -125,7 +125,7 @@ impl PublicHost {
 
     /// The view to serve and the time, evaluated *now*; `None` when hosting is
     /// not allowed or nothing is published.
-    fn current(&self, clock: fn() -> u64) -> Option<(PublicExportView, u64)> {
+    pub(crate) fn current(&self, clock: fn() -> u64) -> Option<(PublicExportView, u64)> {
         if self.closed() {
             return None;
         }
@@ -141,6 +141,14 @@ pub struct AnonNode<C: AnonymousConnector> {
     broker: NetworkBroker,
     policy: ExportPolicyHandle,
     published: Slot,
+    /// Serialises changes to what is published, so two maintenance workers
+    /// (renewal and withdrawal) can never interleave an unpublish with the
+    /// other's rebuild.
+    publish_lock: Mutex<()>,
+    /// Held by maintenance for a whole load-approvals / withdraw / publish
+    /// step, so a refresh can never publish a list that a withdrawal has just
+    /// changed (or read an object file a withdrawal has just removed).
+    maintenance: Mutex<()>,
     inner: Mutex<Inner>,
     pins_path: PathBuf,
     state_dir: PathBuf,
@@ -229,6 +237,8 @@ impl<C: AnonymousConnector> AnonNode<C> {
             broker: NetworkBroker::offline(),
             policy: ExportPolicyHandle::new(),
             published: Arc::new(Mutex::new(None)),
+            publish_lock: Mutex::new(()),
+            maintenance: Mutex::new(()),
             inner: Mutex::new(Inner {
                 pins,
                 freshness,
@@ -292,10 +302,21 @@ impl<C: AnonymousConnector> AnonNode<C> {
         Ok(())
     }
 
+    /// Serialise one maintenance step (refresh, withdrawal). Hold it across the
+    /// whole read-decide-publish sequence.
+    pub fn lock_maintenance(&self) -> MutexGuard<'_, ()> {
+        self.maintenance.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     /// Withdraw what is published. Every snapshot already handed to a
     /// connection is revoked (its generation is no longer current) before the
     /// slot is cleared, so nothing more is disclosed from it.
     pub fn unpublish(&self) {
+        let _serial = self.publish_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.unpublish_locked();
+    }
+
+    fn unpublish_locked(&self) {
         self.policy.revoke_all();
         if let Ok(mut slot) = self.published.lock() {
             *slot = None;
@@ -476,7 +497,8 @@ impl<C: AnonymousConnector> AnonNode<C> {
     ) -> Result<()> {
         let ids: Vec<ObjectId> = approved.iter().map(|o| o.id().clone()).collect();
         let now = (self.clock)();
-        self.unpublish();
+        let _serial = self.publish_lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.unpublish_locked();
         let view = PublicExportBuilder::build(
             persona,
             &ids,

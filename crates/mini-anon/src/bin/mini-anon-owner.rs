@@ -10,6 +10,8 @@
 //!   publisher (for example after a suspected compromise), install a fresh
 //!   one, and rewrite the signer file. The old device's keys are dropped.
 //! * `retired --root FILE` -- list retired publisher ids.
+//! * `withdraw --state-dir DIR --object ID` -- ask a *running* node to withdraw an
+//!   approved object now (no root secret needed; it can only reduce disclosure).
 //! * `endorse --root FILE --publisher DID --object ID... --out FILE` -- the
 //!   root's signed endorsement of specific objects from a retired publisher,
 //!   as a bundle readers load with `mini-anon-node --retirement`. Re-issue
@@ -40,6 +42,7 @@ struct Opts {
     out: Option<PathBuf>,
     publisher: Option<String>,
     objects: Vec<String>,
+    state_dir: Option<PathBuf>,
 }
 
 fn options(args: &[String]) -> Result<Opts, String> {
@@ -49,6 +52,7 @@ fn options(args: &[String]) -> Result<Opts, String> {
         out: None,
         publisher: None,
         objects: Vec::new(),
+        state_dir: None,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -59,6 +63,7 @@ fn options(args: &[String]) -> Result<Opts, String> {
             "--out" => o.out = Some(absolute(&value()?)?),
             "--publisher" => o.publisher = Some(value()?),
             "--object" => o.objects.push(value()?),
+            "--state-dir" => o.state_dir = Some(absolute(&value()?)?),
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -98,6 +103,17 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 println!("retired: {}", did.as_str());
             }
             println!("signer: {}", signer.display());
+        }
+        "withdraw" => {
+            let state = need(o.state_dir, "--state-dir")?;
+            if o.objects.is_empty() {
+                return Err("missing required option --object".into());
+            }
+            for s in &o.objects {
+                let id = ObjectId::parse(s).map_err(|e| format!("{s}: {e}"))?;
+                let path = mini_anon::request_withdrawal(&state, &id).map_err(|e| e.to_string())?;
+                println!("requested: {}", path.display());
+            }
         }
         "retired" => {
             let custody = RootCustody::open(&need(o.root, "--root")?).map_err(|e| e.to_string())?;
@@ -139,6 +155,7 @@ fn main() {
             "mini-anon-owner create --root FILE --signer FILE\n\
              mini-anon-owner replace-publisher --root FILE --signer FILE\n\
              mini-anon-owner retired --root FILE\n\
+             mini-anon-owner withdraw --state-dir DIR --object ID...\n\
              mini-anon-owner endorse --root FILE --publisher DID --object ID... --out FILE\n\
              Offline persona-root tool. Plaintext key files; no anonymity claimed; unaudited."
         );

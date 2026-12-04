@@ -33,7 +33,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mini_anon::adapter::{serve_loopback, Adapter};
-use mini_anon::maintenance::{refresh_approved, renew_locator, RENEW_INTERVAL};
+use mini_anon::maintenance::{
+    apply_withdrawals, refresh_approved, renew_locator, withdrawal_dir, RENEW_INTERVAL,
+};
 use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicPostRequest};
 use mini_anon::publication::PublicationStore;
 use mini_anon::RetirementBundle;
@@ -449,6 +451,33 @@ fn run(args: Args) -> Result<(), String> {
                 }
             }));
         }
+    }
+
+    // Withdrawals are applied while running: `mini-anon-owner withdraw` drops a
+    // request file into STATE/withdrawals and this worker tombstones the object
+    // in the durable journal and rebuilds the view without it, cutting any reply
+    // still being sent from the old one. No key is involved, and it works while
+    // the node is offline too.
+    if let Some(persona) = &persona {
+        let (node, shutdown, failure, store) = (
+            node.clone(),
+            cleanup.shutdown.clone(),
+            failure.clone(),
+            store.clone(),
+        );
+        let (dir, persona) = (withdrawal_dir(&args.state_dir), persona.clone());
+        cleanup.threads.push(std::thread::spawn(move || {
+            while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
+                if let Err(e) = apply_withdrawals(&dir, &node, &store, &persona, PUBLISH_TTL_MS) {
+                    if let Ok(mut slot) = failure.lock() {
+                        slot.get_or_insert(format!("withdrawal handling failed: {e}"));
+                    }
+                    node.stop_all();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }));
     }
 
     // A public view expires after one day even if the Tor process remains
