@@ -3363,7 +3363,7 @@ forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
 public service and the browser adapter, starts offline, prints a single-use
 launch URL and shuts down (killing Tor) when the owner presses Stop. While
 offline it starts nothing; enabling starts Tor, waits for its port, and stops the
-node with an error if Tor dies. 164 library, 6 mutation and 17 binary tests that drive
+node with an error if Tor dies. 165 library, 6 mutation and 18 binary tests that drive
 the real binary against **stand-in `tor` scripts**. **No live Tor test**; the node holds only publisher-level signing keys (`--signer`), the persona root
 is used only by the offline `mini-anon-owner` tool, approved posts are durable
 with a withdrawal tombstone, and locator sequences come from a durable counter
@@ -3396,11 +3396,17 @@ lock to prevent concurrent writers from overwriting withdrawals.
 
 **Open work for the anonymous node, in order (chief-engineer list):**
 
-1. **Real-Tor two-host harness** (P0, *blocked in the authoring sandbox: no
-   `tor` package and no route to the Tor network*): fresh bootstrap, onion
-   publication, remote read, loss and restoration of connectivity, shutdown;
-   Tor "ready" must mean bootstrapped and onion-reachable, not "process alive
-   and port open".
+1. **Real-Tor two-host run** (P0, *the rehearsal is written but has never been
+   run: the authoring sandbox has no `tor` package and no route to the Tor
+   network*). `--require-bootstrap` now makes the node wait for Tor's own
+   `Bootstrapped 100%` (tested with stand-in scripts), and the ignored test
+   `real_tor_two_nodes_publish_and_read_across_the_actual_network` publishes a
+   signed post from one node and reads and verifies it from another across the
+   real network. **To run it** on a machine with Tor installed and outbound
+   access: `MININET_REAL_TOR_BIN=/path/to/tor cargo test -p mini-anon --test
+   node_binary real_tor -- --ignored --nocapture` (it can take several minutes
+   for the onion descriptor to propagate). Still open: loss and restoration of
+   connectivity, and results from real runs.
 2. **OS-level egress enforcement** (P0). *Partly evidenced:* the real binaries
    under `strace -f` make no call beyond loopback and no resolver, netlink or
    UDP call, offline or anonymous with owner flows, and a control run proves the

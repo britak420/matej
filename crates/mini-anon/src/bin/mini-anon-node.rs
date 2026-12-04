@@ -80,6 +80,9 @@ struct Args {
     inbox: Option<PathBuf>,
     enable_anonymous: bool,
     ready_timeout: Duration,
+    /// Wait for Tor's own `Bootstrapped 100%` before treating it as ready.
+    require_bootstrap: bool,
+    bootstrap_timeout: Duration,
     /// The publisher-only signer file, if this process may sign posts and a
     /// locator. Without it the node holds no keys.
     signer: Option<PathBuf>,
@@ -148,6 +151,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut inbox = None;
     let mut enable = false;
     let mut ready_ms = 60_000u64;
+    let (mut require_bootstrap, mut bootstrap_ms) = (false, 180_000u64);
     let (mut signer, mut posts, mut write_locator) = (None, Vec::new(), None);
     let (mut withdraw, mut retirements) = (Vec::new(), Vec::new());
     let mut serve_retirements = Vec::new();
@@ -170,6 +174,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 ready_ms = value()?.parse::<u64>().map_err(|e| e.to_string())?
             }
             "--enable-anonymous" => enable = true,
+            "--require-bootstrap" => require_bootstrap = true,
+            "--tor-bootstrap-timeout-ms" => {
+                bootstrap_ms = value()?.parse::<u64>().map_err(|e| e.to_string())?
+            }
             "--signer" => signer = Some(absolute(&value()?)?),
             "--withdraw" => withdraw.push(value()?),
             "--retirement" => retirements.push(PathBuf::from(value()?)),
@@ -203,6 +211,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
         inbox,
         enable_anonymous: enable,
         ready_timeout: Duration::from_millis(ready_ms),
+        require_bootstrap,
+        bootstrap_timeout: Duration::from_millis(bootstrap_ms),
         signer,
         posts,
         withdraw,
@@ -404,6 +414,19 @@ fn run(args: Args) -> Result<(), String> {
             .map_err(|_| "tor handle poisoned".to_string())?
             .wait_ready(args.ready_timeout)
             .map_err(|e| format!("tor is not usable: {e}"))?;
+        // A listening SOCKS port only shows Tor started. With
+        // `--require-bootstrap` the node also waits for Tor to report that it
+        // has bootstrapped, so "anonymous-only" is not announced before the
+        // network is usable. (A hosted onion service being *reachable* is only
+        // shown by a remote read; see the real-Tor rehearsal test.)
+        if args.require_bootstrap {
+            process
+                .lock()
+                .map_err(|_| "tor handle poisoned".to_string())?
+                .wait_bootstrapped(args.bootstrap_timeout)
+                .map_err(|e| format!("tor is not ready: {e}"))?;
+            println!("tor: bootstrapped");
+        }
         // The onion address is whatever Tor created: read it from the helper,
         // never from the command line, then let the owner's authority sign a
         // locator for it.
@@ -660,7 +683,7 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "mini-anon-node --state-dir DIR --tor-bin PATH --tor-blake3 HEX64 --network-id HEX64 \
-             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--serve-retirement FILE]... [--inbox DIR] [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
+             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--serve-retirement FILE]... [--inbox DIR] [--enable-anonymous] [--require-bootstrap [--tor-bootstrap-timeout-ms N]] [--tor-ready-timeout-ms N]\n\
              Starts offline unless --enable-anonymous. Prints a single-use launch URL. No anonymity \
              is claimed; unaudited; no live-Tor test."
         );
