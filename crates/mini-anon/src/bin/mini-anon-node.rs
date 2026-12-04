@@ -36,7 +36,7 @@ use mini_anon::adapter::{serve_loopback, Adapter};
 use mini_anon::maintenance::{
     apply_withdrawals, refresh_approved, renew_locator, withdrawal_dir, RENEW_INTERVAL,
 };
-use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicPostRequest};
+use mini_anon::owner::{OwnerAuthority, PublicPostRequest, SignerReload, SignerSlot};
 use mini_anon::publication::PublicationStore;
 use mini_anon::RetirementBundle;
 use mini_anon::VerifiedInbox;
@@ -128,6 +128,17 @@ fn wait_hostname(path: &std::path::Path, timeout: Duration) -> Result<String, St
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// Read the retirement proofs this node offers to readers.
+fn load_served(paths: &[PathBuf]) -> Result<Vec<RetirementBundle>, String> {
+    paths
+        .iter()
+        .map(|path| {
+            let bytes = read_public_file(path, MAX_RETIREMENT_BUNDLE_BYTES)?;
+            RetirementBundle::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .collect()
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -303,20 +314,17 @@ fn run(args: Args) -> Result<(), String> {
         let id = mini_anon::ObjectId::parse(id).map_err(|e| format!("--withdraw {id}: {e}"))?;
         store.withdraw(&id).map_err(|e| e.to_string())?;
     }
-    // Retirement proofs offered to readers, read once at start.
-    let mut served_retirements = Vec::new();
-    for path in &args.serve_retirements {
-        let bytes = read_public_file(path, MAX_RETIREMENT_BUNDLE_BYTES)?;
-        served_retirements.push(
-            RetirementBundle::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?,
-        );
-    }
-    let served_retirements = Arc::new(served_retirements);
+    // Retirement proofs offered to readers: read at start, and again whenever
+    // the node renews (so a freshly issued endorsement is picked up without a
+    // restart).
+    let served_retirements = Arc::new(load_served(&args.serve_retirements)?);
     // The signer is the only place keys exist in this process, and only the
     // publisher's. It is used by the two steps below and nothing else; the
     // node and the browser adapter never see it.
     let signer = match &args.signer {
-        Some(path) => Some(OnlineSigner::open(path).map_err(|e| format!("signer: {e}"))?),
+        Some(path) => Some(Arc::new(
+            SignerSlot::open(path).map_err(|e| format!("signer: {e}"))?,
+        )),
         None => None,
     };
     if let Some(signer) = &signer {
@@ -408,7 +416,7 @@ fn run(args: Args) -> Result<(), String> {
                 .map_err(|e| format!("tor produced an unusable onion address: {e}"))?;
             let now = now_ms();
             let bundle = renew_locator(
-                authority,
+                authority.as_ref(),
                 args.network_id,
                 endpoint.clone(),
                 path,
@@ -518,7 +526,8 @@ fn run(args: Args) -> Result<(), String> {
                 failure.clone(),
                 store.clone(),
             );
-            let served_retirements = served_retirements.clone();
+            let served_paths = args.serve_retirements.clone();
+            let signer = signer.clone();
             let (network_id, locator_path, endpoint) = (
                 args.network_id,
                 args.write_locator.clone(),
@@ -531,24 +540,55 @@ fn run(args: Args) -> Result<(), String> {
                 // unrenewed. A clock that moves backwards renews at once.
                 let interval_ms = RENEW_INTERVAL.as_millis() as u64;
                 let mut renewed_at = now_ms();
+                let mut last_poll = std::time::Instant::now();
+                let mut served = (*served_retirements).clone();
                 while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
+                    // Follow the signer file: when the offline tool replaces
+                    // a (possibly compromised) publisher, adopt the new one and
+                    // renew at once, so the old publisher stops being the
+                    // current signer and readers get a locator it did not sign.
+                    let mut force = false;
+                    if last_poll.elapsed() >= Duration::from_secs(2) {
+                        last_poll = std::time::Instant::now();
+                        if let Some(slot) = &signer {
+                            match slot.reload_if_changed() {
+                                Ok(SignerReload::Adopted) => {
+                                    eprintln!("mini-anon-node: adopted a replaced signer");
+                                    force = true;
+                                }
+                                Ok(SignerReload::Unchanged) => {}
+                                Err(e) => eprintln!(
+                                    "mini-anon-node: signer file refused ({e}); keeping the current signer"
+                                ),
+                            }
+                        }
+                    }
                     let now = now_ms();
-                    if now < renewed_at || now - renewed_at >= interval_ms {
+                    if force || now < renewed_at || now - renewed_at >= interval_ms {
                         let outcome = (|| {
+                            // New endorsements dropped into the served files
+                            // are picked up now; an unreadable set keeps the
+                            // last good one.
+                            match load_served(&served_paths) {
+                                Ok(list) => served = list,
+                                Err(e) => eprintln!(
+                                    "mini-anon-node: served retirements unchanged ({e})"
+                                ),
+                            }
                             // Renew the locator first so the refreshed view
                             // carries it.
                             if let (Some(authority), Some(path), Some(endpoint)) =
                                 (&signer, &locator_path, &endpoint)
                             {
                                 let bundle = renew_locator(
-                                    authority,
+                                    authority.as_ref(),
                                     network_id,
                                     endpoint.clone(),
                                     path,
                                     now_ms(),
                                     PUBLISH_TTL_MS,
                                 )?;
-                                node.set_evidence(&bundle, &served_retirements)?;
+                                node.set_evidence(&bundle, &served)?;
                             }
                             refresh_approved(&node, &store, &persona, PUBLISH_TTL_MS)?;
                             Ok::<(), mini_anon::AnonError>(())

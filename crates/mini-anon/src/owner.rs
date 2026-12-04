@@ -209,8 +209,11 @@ impl OnlineSigner {
     /// never created here, and a file that carries a root secret cannot even
     /// be expressed in the format.
     pub fn open(path: &Path) -> Result<Self> {
-        let (root_kel, publisher, _retired) =
-            SignerSecrets::from_bytes(&read_secret_file(path)?)?.restore()?;
+        Self::from_file_bytes(path, &read_secret_file(path)?)
+    }
+
+    fn from_file_bytes(path: &Path, bytes: &[u8]) -> Result<Self> {
+        let (root_kel, publisher, _retired) = SignerSecrets::from_bytes(bytes)?.restore()?;
         Ok(Self {
             persona: root_kel.did(),
             root_kel,
@@ -218,6 +221,29 @@ impl OnlineSigner {
             path: path.to_path_buf(),
             seq_lock: Mutex::new(()),
         })
+    }
+
+    /// The current publisher device.
+    pub fn publisher_did(&self) -> Did {
+        self.publisher.did()
+    }
+
+    /// Whether `self` is at least as recent as `other` for the same persona:
+    /// a longer root history, or the same root history with the same
+    /// publisher at an equal or longer key history. Used to refuse a replayed
+    /// older signer file (it could resurrect a revoked publisher).
+    fn at_least_as_recent_as(&self, other: &OnlineSigner) -> bool {
+        if self.persona != other.persona {
+            return false;
+        }
+        match self.root_kel.len().cmp(&other.root_kel.len()) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => {
+                self.publisher.did() == other.publisher.did()
+                    && self.publisher.kel().len() >= other.publisher.kel().len()
+            }
+        }
     }
 
     fn seq_path(&self, network_id: &[u8; 32]) -> PathBuf {
@@ -289,6 +315,93 @@ impl OwnerAuthority for OnlineSigner {
             .payload(Payload::Public(request.text.into_bytes()))
             .sign(&self.persona, &self.publisher)
             .map_err(|e| AnonError::Object(e.to_string()))
+    }
+}
+
+/// An [`OnlineSigner`] that follows its file: when the offline tool replaces
+/// the publisher and rewrites the signer file, a running node adopts it without
+/// a restart. A new file is accepted only if it is for the **same persona**,
+/// restores cleanly (keys match key history; delegated SIGN|POST; retired
+/// devices genuinely revoked), and is **not older** than what is loaded, so
+/// replaying an old file cannot bring a revoked publisher back. Anything else
+/// is refused and the current signer keeps working.
+pub struct SignerSlot {
+    path: PathBuf,
+    current: Mutex<std::sync::Arc<OnlineSigner>>,
+    /// Digest of the last file content examined (accepted or refused), so an
+    /// unchanged bad file is not re-parsed every poll.
+    seen: Mutex<[u8; 32]>,
+}
+
+/// What a reload attempt found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignerReload {
+    /// The file has not changed since it was last examined.
+    Unchanged,
+    /// A newer valid signer was adopted.
+    Adopted,
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    mini_crypto::HashAlgorithm::Blake3
+        .digest(bytes)
+        .as_slice()
+        .try_into()
+        .unwrap_or([0; 32])
+}
+
+impl SignerSlot {
+    /// Open the signer file and follow it.
+    pub fn open(path: &Path) -> Result<Self> {
+        let bytes = read_secret_file(path)?;
+        let signer = OnlineSigner::from_file_bytes(path, &bytes)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            current: Mutex::new(std::sync::Arc::new(signer)),
+            seen: Mutex::new(digest(&bytes)),
+        })
+    }
+
+    /// The signer in force right now.
+    pub fn current(&self) -> std::sync::Arc<OnlineSigner> {
+        self.current
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Re-read the file; adopt it if it is a valid, not-older signer for the
+    /// same persona. A refused file returns the reason and leaves the current
+    /// signer untouched; the same refused bytes are not re-examined.
+    pub fn reload_if_changed(&self) -> Result<SignerReload> {
+        let bytes = read_secret_file(&self.path)?;
+        let d = digest(&bytes);
+        {
+            let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+            if *seen == d {
+                return Ok(SignerReload::Unchanged);
+            }
+            *seen = d;
+        }
+        let candidate = OnlineSigner::from_file_bytes(&self.path, &bytes)?;
+        let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+        if !candidate.at_least_as_recent_as(&current) {
+            return Err(AnonError::Rollback);
+        }
+        *current = std::sync::Arc::new(candidate);
+        Ok(SignerReload::Adopted)
+    }
+}
+
+impl OwnerAuthority for SignerSlot {
+    fn persona(&self) -> Did {
+        self.current().persona()
+    }
+    fn issue_public_locator(&self, request: PublicLocatorRequest) -> Result<LocatorBundle> {
+        self.current().issue_public_locator(request)
+    }
+    fn compose_public_post(&self, request: PublicPostRequest) -> Result<Object> {
+        self.current().compose_public_post(request)
     }
 }
 
@@ -484,6 +597,62 @@ mod tests {
             .manifest
             .verify_object(&old, &root_kel, &back.publisher_kel)
             .is_ok());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_followed_signer_adopts_a_replaced_publisher_and_refuses_replays_strangers_and_junk() {
+        let d = dir("slot");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        let signer_path = d.join("hot/signer");
+        root.export_signer(&signer_path).unwrap();
+        let old_file = std::fs::read(&signer_path).unwrap();
+        let slot = SignerSlot::open(&signer_path).unwrap();
+        let first = slot.current().publisher_did();
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Unchanged);
+
+        // Offline: revoke and replace the publisher, rewrite the file.
+        root.replace_publisher().unwrap();
+        root.export_signer(&signer_path).unwrap();
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Adopted);
+        let second = slot.current().publisher_did();
+        assert_ne!(first, second);
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Unchanged);
+        let post = slot
+            .compose_public_post(PublicPostRequest {
+                text: "signed by the new publisher".into(),
+                timestamp_ms: 1,
+            })
+            .unwrap();
+        assert_eq!(post.author_device, second);
+        // The locator sequence counter carries on across the swap (same path).
+        let a = slot.issue_public_locator(locator_req()).unwrap();
+        let b = slot.issue_public_locator(locator_req()).unwrap();
+        let seq = |x: &LocatorBundle| ServiceLocatorV1::from_bytes(&x.locator).unwrap().sequence;
+        assert!(seq(&b) > seq(&a));
+
+        // Replaying the *old* file would resurrect a revoked publisher: refused,
+        // and the current signer is untouched.
+        std::fs::write(&signer_path, &old_file).unwrap();
+        assert_eq!(slot.reload_if_changed().unwrap_err(), AnonError::Rollback);
+        assert_eq!(slot.current().publisher_did(), second);
+        // The same refused bytes are not examined again.
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Unchanged);
+
+        // A different persona's file, and junk, are refused too.
+        let other = RootCustody::create(&d.join("other/root")).unwrap();
+        other.export_signer(&d.join("other/signer")).unwrap();
+        std::fs::copy(d.join("other/signer"), &signer_path).unwrap();
+        assert!(slot.reload_if_changed().is_err());
+        std::fs::write(&signer_path, b"junk").unwrap();
+        assert!(slot.reload_if_changed().is_err());
+        assert_eq!(slot.current().publisher_did(), second);
+        assert_eq!(slot.persona(), root.persona());
+
+        // The genuine, current file is accepted again once restored.
+        root.export_signer(&signer_path).unwrap();
+        assert!(slot.reload_if_changed().is_ok());
+        assert_eq!(slot.current().publisher_did(), second);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

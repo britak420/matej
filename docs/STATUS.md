@@ -3363,7 +3363,7 @@ forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
 public service and the browser adapter, starts offline, prints a single-use
 launch URL and shuts down (killing Tor) when the owner presses Stop. While
 offline it starts nothing; enabling starts Tor, waits for its port, and stops the
-node with an error if Tor dies. 158 library, 6 mutation and 15 binary tests that drive
+node with an error if Tor dies. 164 library, 6 mutation and 17 binary tests that drive
 the real binary against **stand-in `tor` scripts**. **No live Tor test**; the node holds only publisher-level signing keys (`--signer`), the persona root
 is used only by the offline `mini-anon-owner` tool, approved posts are durable
 with a withdrawal tombstone, and locator sequences come from a durable counter
@@ -3422,8 +3422,10 @@ lock to prevent concurrent writers from overwriting withdrawals.
    answers (no way to find a publisher that moved), nothing is served while no
    object is published, and there is no third-party or witnessed distribution.
 6. ~~Runtime withdrawal~~ **Done:** `mini-anon-owner withdraw` withdraws an
-   object from a running node (see D-0571). *Still open:* a compromise-recovery
-   UX (replacing a publisher needs the offline tool and a node restart).
+   object from a running node (see D-0571). Replacing a publisher no longer needs a restart: the running node follows
+   its signer file, adopts the replacement, re-signs the locator and refuses a
+   replayed older file. *Still open:* a guided recovery UX, and noticing a
+   compromise in the first place.
 7. **`mininet://` URI handling, installer and onboarding** (P1).
 8. **Physical-device and multi-hop acceptance matrix** (P2; Android beta, #196,
    #335).

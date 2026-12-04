@@ -1288,3 +1288,81 @@ fn a_running_node_withdraws_an_object_on_request_without_a_restart() {
     assert!(wait_exit(&mut again).success());
     let _ = std::fs::remove_dir_all(&a.dir);
 }
+
+#[test]
+fn a_running_node_adopts_a_replaced_publisher_and_refuses_a_replayed_signer_file() {
+    let _serial = serial();
+    let host = mini_anon::OnionV3Endpoint::from_public_key([4; 32], 80)
+        .unwrap()
+        .hostname();
+    let script = format!(
+        "#!/bin/sh\nd=$(dirname \"$2\")\nmkdir -p \"$d/hidden-service\"\necho '{host}' > \"$d/hidden-service/hostname\"\nexec sleep 60\n"
+    );
+    let a = setup("hot-recover", &script);
+    let (root, signer) = (
+        a.dir.join("cold/root.secret"),
+        a.dir.join("hot/signer.secret"),
+    );
+    owner_tool(&[
+        "create",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    let old_signer_file = std::fs::read(&signer).unwrap();
+    let locator = a.dir.join("locator.bin");
+    let mut node = spawn(
+        &a,
+        &[
+            "--enable-anonymous",
+            "--signer",
+            signer.to_str().unwrap(),
+            "--post",
+            "hello",
+            "--write-locator",
+            locator.to_str().unwrap(),
+        ],
+    );
+    let session = login(&mut node);
+    let delegate_of = || {
+        let bytes = std::fs::read(&locator).unwrap();
+        let bundle = mini_anon::LocatorBundle::from_bytes(&bytes).unwrap();
+        mini_anon::locator::ServiceLocatorV1::from_bytes(&bundle.locator)
+            .unwrap()
+            .delegate
+    };
+    let first = delegate_of();
+
+    // The operator replaces the publisher offline and rewrites the signer file
+    // in place. The running node adopts it and renews the locator at once.
+    owner_tool(&[
+        "replace-publisher",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    let started = std::time::Instant::now();
+    while delegate_of() == first && started.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let second = delegate_of();
+    assert_ne!(
+        second, first,
+        "the locator was not re-signed by the new publisher"
+    );
+    assert!((session.command)("op=status").contains("profile=anonymous-only"));
+
+    // Replaying the old (revoked-publisher) file must not bring it back.
+    std::fs::write(&signer, &old_signer_file).unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(delegate_of(), second, "a replayed signer file was adopted");
+    assert!((session.command)("op=status").contains("profile=anonymous-only"));
+    assert!((session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut node).success());
+    let err = stderr_of(&mut node);
+    assert!(err.contains("adopted a replaced signer"), "{err}");
+    assert!(err.contains("signer file refused"), "{err}");
+    let _ = std::fs::remove_dir_all(&a.dir);
+}
