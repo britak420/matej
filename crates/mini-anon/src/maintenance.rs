@@ -151,7 +151,7 @@ pub fn renew_locator(
     path: &Path,
     now_ms: u64,
     ttl_ms: u64,
-) -> Result<()> {
+) -> Result<crate::LocatorBundle> {
     let expires_at_ms = now_ms.checked_add(ttl_ms).ok_or(AnonError::LimitExceeded)?;
     let bundle = authority.issue_public_locator(PublicLocatorRequest {
         network_id,
@@ -160,7 +160,7 @@ pub fn renew_locator(
         expires_at_ms,
     })?;
     mini_durable::atomic_replace(path, &bundle.to_bytes()?)?;
-    Ok(())
+    Ok(bundle)
 }
 
 #[cfg(all(test, unix))]

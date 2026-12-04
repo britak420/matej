@@ -86,6 +86,9 @@ struct Args {
     posts: Vec<String>,
     withdraw: Vec<String>,
     retirements: Vec<PathBuf>,
+    /// Retirement proofs this node *offers* to readers (the root's
+    /// endorsements, produced by the offline tool).
+    serve_retirements: Vec<PathBuf>,
     write_locator: Option<PathBuf>,
 }
 
@@ -136,6 +139,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut ready_ms = 60_000u64;
     let (mut signer, mut posts, mut write_locator) = (None, Vec::new(), None);
     let (mut withdraw, mut retirements) = (Vec::new(), Vec::new());
+    let mut serve_retirements = Vec::new();
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -158,6 +162,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--signer" => signer = Some(absolute(&value()?)?),
             "--withdraw" => withdraw.push(value()?),
             "--retirement" => retirements.push(PathBuf::from(value()?)),
+            "--serve-retirement" => serve_retirements.push(PathBuf::from(value()?)),
             "--post" => posts.push(value()?),
             "--write-locator" => write_locator = Some(absolute(&value()?)?),
             other => return Err(format!("unknown option {other}")),
@@ -191,6 +196,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         posts,
         withdraw,
         retirements,
+        serve_retirements,
         write_locator,
     })
 }
@@ -297,6 +303,15 @@ fn run(args: Args) -> Result<(), String> {
         let id = mini_anon::ObjectId::parse(id).map_err(|e| format!("--withdraw {id}: {e}"))?;
         store.withdraw(&id).map_err(|e| e.to_string())?;
     }
+    // Retirement proofs offered to readers, read once at start.
+    let mut served_retirements = Vec::new();
+    for path in &args.serve_retirements {
+        let bytes = read_public_file(path, MAX_RETIREMENT_BUNDLE_BYTES)?;
+        served_retirements.push(
+            RetirementBundle::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?,
+        );
+    }
+    let served_retirements = Arc::new(served_retirements);
     // The signer is the only place keys exist in this process, and only the
     // publisher's. It is used by the two steps below and nothing else; the
     // node and the browser adapter never see it.
@@ -392,7 +407,7 @@ fn run(args: Args) -> Result<(), String> {
             let endpoint = OnionV3Endpoint::parse(host.trim(), 80)
                 .map_err(|e| format!("tor produced an unusable onion address: {e}"))?;
             let now = now_ms();
-            renew_locator(
+            let bundle = renew_locator(
                 authority,
                 args.network_id,
                 endpoint.clone(),
@@ -401,6 +416,16 @@ fn run(args: Args) -> Result<(), String> {
                 PUBLISH_TTL_MS,
             )
             .map_err(|e| format!("{}: {e}", path.display()))?;
+            // Offer the fresh locator and any retirement proofs to readers
+            // through the public service, carried by the next published view.
+            node.set_evidence(&bundle, &served_retirements)
+                .map_err(|e| format!("evidence: {e}"))?;
+            if let Some(persona) = &persona {
+                if !store.approved_ids().map_err(|e| e.to_string())?.is_empty() {
+                    refresh_approved(&node, &store, persona, PUBLISH_TTL_MS)
+                        .map_err(|e| format!("publish: {e}"))?;
+                }
+            }
             renewal_endpoint = Some(endpoint);
             println!("locator: {}", path.display());
         }
@@ -493,6 +518,7 @@ fn run(args: Args) -> Result<(), String> {
                 failure.clone(),
                 store.clone(),
             );
+            let served_retirements = served_retirements.clone();
             let (network_id, locator_path, endpoint) = (
                 args.network_id,
                 args.write_locator.clone(),
@@ -509,11 +535,12 @@ fn run(args: Args) -> Result<(), String> {
                     let now = now_ms();
                     if now < renewed_at || now - renewed_at >= interval_ms {
                         let outcome = (|| {
-                            refresh_approved(&node, &store, &persona, PUBLISH_TTL_MS)?;
+                            // Renew the locator first so the refreshed view
+                            // carries it.
                             if let (Some(authority), Some(path), Some(endpoint)) =
                                 (&signer, &locator_path, &endpoint)
                             {
-                                renew_locator(
+                                let bundle = renew_locator(
                                     authority,
                                     network_id,
                                     endpoint.clone(),
@@ -521,7 +548,9 @@ fn run(args: Args) -> Result<(), String> {
                                     now_ms(),
                                     PUBLISH_TTL_MS,
                                 )?;
+                                node.set_evidence(&bundle, &served_retirements)?;
                             }
+                            refresh_approved(&node, &store, &persona, PUBLISH_TTL_MS)?;
                             Ok::<(), mini_anon::AnonError>(())
                         })();
                         if let Err(e) = outcome {
@@ -591,7 +620,7 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "mini-anon-node --state-dir DIR --tor-bin PATH --tor-blake3 HEX64 --network-id HEX64 \
-             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--inbox DIR] [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
+             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--serve-retirement FILE]... [--inbox DIR] [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
              Starts offline unless --enable-anonymous. Prints a single-use launch URL. No anonymity \
              is claimed; unaudited; no live-Tor test."
         );

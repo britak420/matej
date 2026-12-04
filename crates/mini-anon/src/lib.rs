@@ -77,8 +77,9 @@ pub use adapter::{serve_loopback, Adapter, Command, LocalCore};
 pub use did_mini::Did;
 pub use error::{AnonError, Result};
 pub use export::{
-    serve_objects, verify_public_batch, ExportPolicyHandle, ObjectRead, PublicExportBuilder,
-    PublicExportView, ReadBudget, VerifiedPublicBatch,
+    serve_objects, verify_public_batch, EvidenceSet, ExportPolicyHandle, ObjectRead,
+    PublicExportBuilder, PublicExportView, ReadBudget, VerifiedPublicBatch, MAX_EVIDENCE_BYTES,
+    MAX_EVIDENCE_RETIREMENTS,
 };
 pub use inbox::{InboxStats, VerifiedInbox, MAX_INBOX_FILES};
 pub use locator::{
@@ -108,7 +109,8 @@ pub use profile::{
 };
 pub use proto::{serve, PublicReadRequest, PublicReadResponse, Refusal};
 pub use service::{
-    exchange, fetch_verified, list_approved, serve_connection, serve_one, PublicStream,
+    exchange, fetch_evidence_with, fetch_verified, list_approved, list_approved_with,
+    serve_connection, serve_one, PublicStream,
 };
 pub use tor::{
     render_torrc, HiddenServicePorts, TorConfig, TorProcess, TorProvider, MAX_CONNECT_TIMEOUT,

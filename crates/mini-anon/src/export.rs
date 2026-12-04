@@ -96,10 +96,45 @@ impl ExportPolicyHandle {
     }
 }
 
+/// Most retirement proofs one evidence set carries.
+pub const MAX_EVIDENCE_RETIREMENTS: usize = 8;
+/// Largest total size of one evidence set, so a reply stays well inside a
+/// grant's byte allowance.
+pub const MAX_EVIDENCE_BYTES: usize = 1024 * 1024;
+
+/// What a publisher offers about *itself*, verifiable by anyone who already
+/// trusts nothing but the persona's key history: its latest signed locator
+/// bundle and the root's retirement endorsements. These are the same canonical
+/// files an operator would otherwise copy by hand; a reader treats them as
+/// untrusted bytes and runs them through the normal verification.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EvidenceSet {
+    /// A canonical locator bundle.
+    pub locator: Vec<u8>,
+    /// Canonical retirement bundles.
+    pub retirements: Vec<Vec<u8>>,
+}
+
+impl EvidenceSet {
+    /// Whether the set is within its bounds.
+    pub fn within_limits(&self) -> bool {
+        self.locator.len() <= crate::locator::MAX_BUNDLE_BYTES
+            && self.retirements.len() <= MAX_EVIDENCE_RETIREMENTS
+            && self
+                .retirements
+                .iter()
+                .all(|r| r.len() <= crate::persona::MAX_RETIREMENT_BUNDLE_BYTES)
+            && self.locator.len() + self.retirements.iter().map(Vec::len).sum::<usize>()
+                <= MAX_EVIDENCE_BYTES
+    }
+}
+
 /// An immutable, expiring set of approved public objects.
 #[derive(Debug, Clone)]
 pub struct PublicExportView {
     persona: Did,
+    /// Shared, immutable evidence about the publisher, if it has any.
+    evidence: Option<std::sync::Arc<EvidenceSet>>,
     /// Shared, immutable: cloning a view is constant-time however large it is.
     objects: std::sync::Arc<HashMap<ObjectId, Vec<u8>>>,
     generation: u64,
@@ -163,6 +198,7 @@ impl PublicExportBuilder {
         }
         Ok(PublicExportView {
             persona: persona.clone(),
+            evidence: None,
             objects: std::sync::Arc::new(objects),
             generation: policy.generation(),
             expires_at_ms,
@@ -172,6 +208,19 @@ impl PublicExportBuilder {
 }
 
 impl PublicExportView {
+    /// Attach evidence to serve alongside the objects. It lives and dies with
+    /// the view, so a withdrawn or replaced view stops serving it too.
+    #[must_use]
+    pub fn with_evidence(mut self, evidence: Option<std::sync::Arc<EvidenceSet>>) -> Self {
+        self.evidence = evidence.filter(|e| e.within_limits());
+        self
+    }
+
+    /// The evidence this view serves, if any (checked live by the caller).
+    pub fn evidence(&self) -> Option<&EvidenceSet> {
+        self.evidence.as_deref()
+    }
+
     /// The exported persona.
     pub fn persona(&self) -> &Did {
         &self.persona

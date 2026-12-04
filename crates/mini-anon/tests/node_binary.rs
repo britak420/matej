@@ -820,6 +820,9 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
             "from the second publisher",
             "--write-locator",
             locator.to_str().unwrap(),
+            // The publisher *offers* the root's endorsement to readers.
+            "--serve-retirement",
+            endorsement.to_str().unwrap(),
         ],
     );
     let s2 = login(&mut second);
@@ -832,7 +835,14 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
     assert_eq!(posts.len(), 2, "{:?}", s2.info);
     let new_link = posts.iter().find(|p| **p != old_link).unwrap().clone();
 
-    let read_with = |name: &str, extra: &[&str]| -> (String, String) {
+    let persona_link = s2
+        .info
+        .iter()
+        .find(|(k, _)| k == "persona")
+        .unwrap()
+        .1
+        .clone();
+    let read_with = |name: &str, extra: &[&str], open_persona_first: bool| -> (String, String) {
         let b = setup(name, "#!/bin/sh\nexec sleep 60\n");
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let fwd = {
@@ -845,6 +855,11 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
         let mut reader = spawn(&b, &args);
         let rs = login(&mut reader);
         let read = |link: &str| (rs.command)(&format!("op=read&link={}", encode_component(link)));
+        if open_persona_first {
+            // Opening the persona's page also pulls the publisher's signed
+            // locator and endorsements, verified like any imported file.
+            assert!(read(&persona_link).starts_with("HTTP/1.1 200"));
+        }
         let (old, new) = (read(&old_link), read(&new_link));
         assert!((rs.command)("op=stop").contains("\"stopped\":true"));
         assert!(wait_exit(&mut reader).success());
@@ -855,7 +870,7 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
     };
 
     // Without the endorsement: new content shows, old content does not.
-    let (old, new) = read_with("recover-r1", &[]);
+    let (old, new) = read_with("recover-r1", &[], false);
     assert!(
         new.starts_with("HTTP/1.1 200") && new.contains("from the second publisher"),
         "{new}"
@@ -865,12 +880,22 @@ fn a_replaced_publishers_old_posts_are_readable_only_with_the_roots_endorsement(
     let (old, new) = read_with(
         "recover-r2",
         &["--retirement", endorsement.to_str().unwrap()],
+        false,
     );
     assert!(new.starts_with("HTTP/1.1 200"), "{new}");
     assert!(old.starts_with("HTTP/1.1 200"), "{old}");
     assert!(
         old.contains("from the first publisher") && old.contains("retired publisher"),
         "{old}"
+    );
+
+    // With no file at all: opening the persona's page makes the publisher's
+    // own served endorsement available, and the old content then shows.
+    let (old, new) = read_with("recover-r3", &[], true);
+    assert!(new.starts_with("HTTP/1.1 200"), "{new}");
+    assert!(
+        old.starts_with("HTTP/1.1 200") && old.contains("retired publisher"),
+        "served endorsement not applied: {old}"
     );
 
     assert!((s2.command)("op=stop").contains("\"stopped\":true"));

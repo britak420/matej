@@ -14,7 +14,9 @@ use did_mini::Did;
 use mini_objects::ObjectId;
 
 use crate::codec::{Reader, Writer};
-use crate::export::{serve_objects, PublicExportView, ReadBudget};
+use crate::export::{
+    serve_objects, EvidenceSet, PublicExportView, ReadBudget, MAX_EVIDENCE_RETIREMENTS,
+};
 use crate::{AnonError, Result};
 
 /// Wire version.
@@ -48,6 +50,13 @@ pub enum PublicReadRequest {
         /// Requested ids.
         ids: Vec<ObjectId>,
     },
+    /// Ask the publisher for its own latest signed locator and the root's
+    /// retirement endorsements. Everything returned is verified by the reader
+    /// as if an operator had copied it in; nothing is trusted for being served.
+    FetchEvidence {
+        /// The persona being read.
+        persona: Did,
+    },
 }
 
 /// Why a request was refused. Intentionally coarse.
@@ -74,6 +83,8 @@ pub enum PublicReadResponse {
     },
     /// Canonical object bytes.
     Objects(Vec<Vec<u8>>),
+    /// The publisher's own signed locator and retirement endorsements.
+    Evidence(EvidenceSet),
     /// Refused.
     Refused(Refusal),
 }
@@ -102,6 +113,10 @@ impl PublicReadRequest {
                 for id in ids {
                     w.string(id.as_str())?;
                 }
+            }
+            Self::FetchEvidence { persona } => {
+                w.u8(3);
+                w.string(persona.as_str())?;
             }
         }
         Ok(w.finish())
@@ -146,6 +161,7 @@ impl PublicReadRequest {
                 }
                 Self::FetchObjects { persona, ids }
             }
+            3 => Self::FetchEvidence { persona },
             _ => return Err(AnonError::Malformed),
         };
         if !r.finished() {
@@ -179,6 +195,17 @@ impl PublicReadResponse {
             Self::Refused(r) => {
                 w.u8(3);
                 w.u8(*r as u8);
+            }
+            Self::Evidence(e) => {
+                if !e.within_limits() {
+                    return Err(AnonError::LimitExceeded);
+                }
+                w.u8(4);
+                w.bytes(&e.locator)?;
+                w.u8(e.retirements.len() as u8);
+                for r in &e.retirements {
+                    w.bytes(r)?;
+                }
             }
         }
         Ok(w.finish())
@@ -236,6 +263,28 @@ impl PublicReadResponse {
                 3 => Refusal::Unavailable,
                 _ => return Err(AnonError::Malformed),
             }),
+            4 => {
+                let locator = r.bytes(crate::locator::MAX_BUNDLE_BYTES)?.to_vec();
+                let n = r.u8()? as usize;
+                if n > MAX_EVIDENCE_RETIREMENTS {
+                    return Err(AnonError::LimitExceeded);
+                }
+                let mut retirements = Vec::with_capacity(n);
+                for _ in 0..n {
+                    retirements.push(
+                        r.bytes(crate::persona::MAX_RETIREMENT_BUNDLE_BYTES)?
+                            .to_vec(),
+                    );
+                }
+                let set = EvidenceSet {
+                    locator,
+                    retirements,
+                };
+                if !set.within_limits() {
+                    return Err(AnonError::LimitExceeded);
+                }
+                Self::Evidence(set)
+            }
             _ => return Err(AnonError::Malformed),
         };
         if !r.finished() {
@@ -270,7 +319,8 @@ fn answer(
 ) -> PublicReadResponse {
     let persona = match &req {
         PublicReadRequest::ListApproved { persona, .. }
-        | PublicReadRequest::FetchObjects { persona, .. } => persona,
+        | PublicReadRequest::FetchObjects { persona, .. }
+        | PublicReadRequest::FetchEvidence { persona } => persona,
     };
     if persona != view.persona() {
         return PublicReadResponse::Refused(Refusal::NotAvailable);
@@ -293,6 +343,10 @@ fn answer(
             let ids = ids.into_iter().take(budget.max_objects).collect();
             PublicReadResponse::Approved { ids, more }
         }
+        PublicReadRequest::FetchEvidence { .. } => match view.evidence() {
+            Some(e) => PublicReadResponse::Evidence(e.clone()),
+            None => PublicReadResponse::Refused(Refusal::NotAvailable),
+        },
         PublicReadRequest::FetchObjects { ids, .. } => {
             match serve_objects(view, &ids, budget, now_ms) {
                 Ok(objs) => PublicReadResponse::Objects(objs),
@@ -462,5 +516,68 @@ mod tests {
             PublicReadRequest::from_bytes(&dup).unwrap_err(),
             AnonError::Malformed
         );
+    }
+
+    #[test]
+    fn evidence_is_served_only_while_the_view_is_live_and_within_its_bounds() {
+        let (root, view, _o, pol) = setup();
+        let ask = |v: &PublicExportView, persona: Did, now: u64| {
+            let req = PublicReadRequest::FetchEvidence { persona }
+                .to_bytes()
+                .unwrap();
+            PublicReadResponse::from_bytes(&serve(v, &req, ReadBudget::default(), now)).unwrap()
+        };
+        // None attached: not available, same as any unapproved thing.
+        assert_eq!(
+            ask(&view, root.did(), 1),
+            PublicReadResponse::Refused(Refusal::NotAvailable)
+        );
+        let set = EvidenceSet {
+            locator: vec![1; 100],
+            retirements: vec![vec![2; 50]],
+        };
+        let with = view
+            .clone()
+            .with_evidence(Some(std::sync::Arc::new(set.clone())));
+        assert_eq!(ask(&with, root.did(), 1), PublicReadResponse::Evidence(set));
+        // Another persona, an expired view and a revoked view serve nothing.
+        let other = Controller::incept_single_from_seeds(&[9; 32], &[10; 32])
+            .unwrap()
+            .did();
+        assert_eq!(
+            ask(&with, other, 1),
+            PublicReadResponse::Refused(Refusal::NotAvailable)
+        );
+        assert_eq!(
+            ask(&with, root.did(), u64::MAX),
+            PublicReadResponse::Refused(Refusal::Unavailable)
+        );
+        pol.revoke_all();
+        assert_eq!(
+            ask(&with, root.did(), 1),
+            PublicReadResponse::Refused(Refusal::Unavailable)
+        );
+        // An oversized set is never attached, encoded or decoded.
+        let big = EvidenceSet {
+            locator: vec![0; crate::locator::MAX_BUNDLE_BYTES + 1],
+            retirements: vec![],
+        };
+        assert!(!big.within_limits());
+        assert!(view
+            .clone()
+            .with_evidence(Some(std::sync::Arc::new(big.clone())))
+            .evidence()
+            .is_none());
+        assert!(PublicReadResponse::Evidence(big).to_bytes().is_err());
+        let many = EvidenceSet {
+            locator: vec![],
+            retirements: vec![vec![1]; MAX_EVIDENCE_RETIREMENTS + 1],
+        };
+        assert!(!many.within_limits());
+        let total = EvidenceSet {
+            locator: vec![0; 600 * 1024],
+            retirements: vec![vec![0; 600 * 1024]],
+        };
+        assert!(!total.within_limits());
     }
 }

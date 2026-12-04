@@ -3363,7 +3363,7 @@ forwards to; the `mini-anon-node` binary wires a supervised Tor process, the
 public service and the browser adapter, starts offline, prints a single-use
 launch URL and shuts down (killing Tor) when the owner presses Stop. While
 offline it starts nothing; enabling starts Tor, waits for its port, and stops the
-node with an error if Tor dies. 155 library, 6 mutation and 15 binary tests that drive
+node with an error if Tor dies. 158 library, 6 mutation and 15 binary tests that drive
 the real binary against **stand-in `tor` scripts**. **No live Tor test**; the node holds only publisher-level signing keys (`--signer`), the persona root
 is used only by the offline `mini-anon-owner` tool, approved posts are durable
 with a withdrawal tombstone, and locator sequences come from a durable counter
@@ -3413,9 +3413,14 @@ lock to prevent concurrent writers from overwriting withdrawals.
 4. **Typed integration with the existing `mini-app-service` Core and a real
    vault or hardware-backed signer** (P1): one application authority, no
    plaintext development key files.
-5. **Delivery of locators, key histories and retirement proofs** (P1): readers
-   obtain verified updates without copying files and without a central
-   directory.
+5. **Delivery of locators, key histories and retirement proofs** (P1).
+   *Partly done:* a publisher serves its own latest signed locator and the
+   root's retirement endorsements, and a reader opening its persona page folds
+   them in through the normal verification (publisher replacement and renewed
+   locators now reach readers with no file copying, and no central directory).
+   *Still open:* it only works while the reader's stored onion address still
+   answers (no way to find a publisher that moved), nothing is served while no
+   object is published, and there is no third-party or witnessed distribution.
 6. ~~Runtime withdrawal~~ **Done:** `mini-anon-owner withdraw` withdraws an
    object from a running node (see D-0571). *Still open:* a compromise-recovery
    UX (replacing a publisher needs the offline tool and a node restart).

@@ -350,6 +350,9 @@ fn the_public_read_protocol_survives_mutation_in_both_directions() {
             persona: did.clone(),
             ids: vec![id.clone()],
         },
+        PublicReadRequest::FetchEvidence {
+            persona: did.clone(),
+        },
     ] {
         check(
             "PublicReadRequest",
@@ -365,6 +368,10 @@ fn the_public_read_protocol_survives_mutation_in_both_directions() {
             more: true,
         },
         PublicReadResponse::Objects(vec![vec![1, 2, 3], vec![9; 40]]),
+        PublicReadResponse::Evidence(mini_anon::EvidenceSet {
+            locator: w.locator.clone(),
+            retirements: vec![w.retirement.clone(), w.retirement.clone()],
+        }),
         PublicReadResponse::Refused(mini_anon::Refusal::Unavailable),
     ] {
         check(

@@ -3,7 +3,7 @@
     "crates": 99,
     "files": 1411,
     "headings": 4576,
-    "rust_symbols": 17469
+    "rust_symbols": 17486
   },
   "crates": {
     "askama_derive": {
@@ -8405,38 +8405,38 @@
       "title": "use crate::{AnonError, Result};"
     },
     {
-      "bytes": 25894,
+      "bytes": 27537,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
         "path",
         "std",
         "pathbuf",
-        "string",
         "tor",
+        "string",
+        "vec",
         "file",
         "mini_anon",
-        "vec",
-        "result",
-        "service",
-        "format",
-        "args",
         "node",
+        "service",
+        "result",
+        "format",
+        "offline",
         "signer",
-        "duration",
         "u64",
         "return",
         "map_err",
         "limit",
         "bytes",
-        "display",
         "absolute",
         "read_public_file",
-        "hidden"
+        "hidden",
+        "adapter",
+        "starts"
       ],
-      "lines": 608,
+      "lines": 637,
       "path": "crates/mini-anon/src/bin/mini-anon-node.rs",
-      "sha256": "b486f57b6cca1e4509b4f10628accf81773e16cebaad40404d3549e5d6a7c786",
+      "sha256": "843e213799388b4efdfb2311562897c8a7fe9533987857ad5a838697850267d3",
       "symbols": [
         {
           "kind": "const",
@@ -8465,57 +8465,57 @@
         },
         {
           "kind": "fn",
-          "line": 92,
+          "line": 95,
           "name": "absolute"
         },
         {
           "kind": "fn",
-          "line": 98,
+          "line": 101,
           "name": "read_bundle"
         },
         {
           "kind": "fn",
-          "line": 102,
+          "line": 105,
           "name": "read_public_file"
         },
         {
           "kind": "fn",
-          "line": 117,
+          "line": 120,
           "name": "wait_hostname"
         },
         {
           "kind": "fn",
-          "line": 130,
+          "line": 133,
           "name": "parse"
         },
         {
           "kind": "fn",
-          "line": 202,
+          "line": 208,
           "name": "bind_avoiding"
         },
         {
           "kind": "struct",
-          "line": 222,
+          "line": 228,
           "name": "Cleanup"
         },
         {
           "kind": "impl",
-          "line": 228,
+          "line": 234,
           "name": "Drop"
         },
         {
           "kind": "fn",
-          "line": 229,
+          "line": 235,
           "name": "drop"
         },
         {
           "kind": "fn",
-          "line": 242,
+          "line": 248,
           "name": "run"
         },
         {
           "kind": "fn",
-          "line": 589,
+          "line": 618,
           "name": "main"
         }
       ],
@@ -8748,38 +8748,38 @@
       "title": "use core::fmt;"
     },
     {
-      "bytes": 21219,
+      "bytes": 23249,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
-        "object",
         "self",
-        "approved",
+        "object",
         "generation",
-        "anonerror",
         "inner",
-        "exportpolicyhandle",
-        "view",
-        "objects",
-        "objectread",
-        "read_object",
         "stop",
         "persona",
+        "len",
+        "default",
         "store",
         "ordering",
+        "usize",
         "stopped",
-        "publicexportview",
-        "default",
-        "objectid",
-        "source",
-        "u64",
+        "locator",
+        "objectread",
+        "read_object",
+        "exportpolicyhandle",
+        "evidence",
+        "view",
+        "approved",
+        "one",
+        "const",
         "seqcst",
-        "new",
-        "publicexportbuilder"
+        "evidenceset",
+        "publicexportview"
       ],
-      "lines": 612,
+      "lines": 661,
       "path": "crates/mini-anon/src/export.rs",
-      "sha256": "c28547291ad353d33cf979b2e2a0717374a63e99fa0c1151df01dbb2fe648a9e",
+      "sha256": "e649dccefbf1db5aeaf4dc5d4c534c76e40e48befd205b07a1996077e2b7e8e2",
       "symbols": [
         {
           "kind": "const",
@@ -8867,173 +8867,208 @@
           "name": "is_stopped"
         },
         {
-          "kind": "struct",
-          "line": 101,
-          "name": "PublicExportView"
+          "kind": "const",
+          "line": 100,
+          "name": "MAX_EVIDENCE_RETIREMENTS"
+        },
+        {
+          "kind": "const",
+          "line": 103,
+          "name": "MAX_EVIDENCE_BYTES"
         },
         {
           "kind": "struct",
           "line": 111,
+          "name": "EvidenceSet"
+        },
+        {
+          "kind": "impl",
+          "line": 118,
+          "name": "EvidenceSet"
+        },
+        {
+          "kind": "fn",
+          "line": 120,
+          "name": "within_limits"
+        },
+        {
+          "kind": "struct",
+          "line": 134,
+          "name": "PublicExportView"
+        },
+        {
+          "kind": "struct",
+          "line": 146,
           "name": "PublicExportBuilder"
         },
         {
           "kind": "impl",
-          "line": 113,
+          "line": 148,
           "name": "PublicExportBuilder"
         },
         {
           "kind": "fn",
-          "line": 115,
+          "line": 150,
           "name": "build"
         },
         {
           "kind": "impl",
-          "line": 174,
+          "line": 210,
           "name": "PublicExportView"
         },
         {
           "kind": "fn",
-          "line": 176,
+          "line": 214,
+          "name": "with_evidence"
+        },
+        {
+          "kind": "fn",
+          "line": 220,
+          "name": "evidence"
+        },
+        {
+          "kind": "fn",
+          "line": 225,
           "name": "persona"
         },
         {
           "kind": "fn",
-          "line": 180,
+          "line": 229,
           "name": "len"
         },
         {
           "kind": "fn",
-          "line": 184,
+          "line": 233,
           "name": "is_empty"
         },
         {
           "kind": "fn",
-          "line": 188,
+          "line": 237,
           "name": "ids"
         },
         {
           "kind": "fn",
-          "line": 194,
+          "line": 243,
           "name": "check_live"
         },
         {
           "kind": "fn",
-          "line": 209,
+          "line": 258,
           "name": "fetch"
         },
         {
           "kind": "fn",
-          "line": 215,
+          "line": 264,
           "name": "generation"
         },
         {
           "kind": "fn",
-          "line": 221,
+          "line": 270,
           "name": "is_bound_to"
         },
         {
           "kind": "fn",
-          "line": 226,
+          "line": 275,
           "name": "is_live"
         },
         {
           "kind": "struct",
-          "line": 233,
+          "line": 282,
           "name": "ReadBudget"
         },
         {
           "kind": "impl",
-          "line": 240,
+          "line": 289,
           "name": "Default"
         },
         {
           "kind": "fn",
-          "line": 241,
+          "line": 290,
           "name": "default"
         },
         {
           "kind": "fn",
-          "line": 251,
+          "line": 300,
           "name": "serve_objects"
         },
         {
           "kind": "struct",
-          "line": 286,
+          "line": 335,
           "name": "VerifiedPublicBatch"
         },
         {
           "kind": "fn",
-          "line": 296,
+          "line": 345,
           "name": "verify_public_batch"
         },
         {
           "kind": "mod",
-          "line": 333,
+          "line": 382,
           "name": "tests"
         },
         {
           "kind": "struct",
-          "line": 341,
+          "line": 390,
           "name": "Fake"
         },
         {
           "kind": "impl",
-          "line": 342,
+          "line": 391,
           "name": "ObjectRead"
         },
         {
           "kind": "fn",
-          "line": 343,
+          "line": 392,
           "name": "read_object"
         },
         {
           "kind": "fn",
-          "line": 348,
+          "line": 397,
           "name": "actor"
         },
         {
           "kind": "fn",
-          "line": 361,
+          "line": 410,
           "name": "post"
         },
         {
           "kind": "fn",
-          "line": 377,
+          "line": 426,
           "name": "fake"
         },
         {
           "kind": "fn",
-          "line": 386,
+          "line": 435,
           "name": "only_approved_public_authored_objects_are_exported"
         },
         {
           "kind": "fn",
-          "line": 428,
+          "line": 477,
           "name": "dependencies_must_be_approved_too"
         },
         {
           "kind": "fn",
-          "line": 458,
+          "line": 507,
           "name": "revocation_stop_and_expiry_apply_per_object_mid_transfer"
         },
         {
           "kind": "fn",
-          "line": 500,
+          "line": 549,
           "name": "server_budgets_are_enforced"
         },
         {
           "kind": "fn",
-          "line": 545,
+          "line": 594,
           "name": "the_reader_rejects_unrequested_foreign_duplicate_or_private_objects"
         },
         {
           "kind": "fn",
-          "line": 578,
+          "line": 627,
           "name": "duplicate_ids_and_oversized_budgets_cannot_produce_an_unreadable_response"
         },
         {
           "kind": "fn",
-          "line": 599,
+          "line": 648,
           "name": "an_object_altered_after_construction_is_not_exported"
         }
       ],
@@ -9329,7 +9364,7 @@
       "title": "mod tests {"
     },
     {
-      "bytes": 4970,
+      "bytes": 5078,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
@@ -9358,9 +9393,9 @@
         "mini-anon",
         "base32"
       ],
-      "lines": 116,
+      "lines": 118,
       "path": "crates/mini-anon/src/lib.rs",
-      "sha256": "dde26255bcb1d86a3a8ded6c47a570a6dbbe11e6d356448b3172b4e70f5cc486",
+      "sha256": "7692f9a5b8059fdb6831c505f060d0f017cd2609c007add39b08fa6d9240a52f",
       "symbols": [
         {
           "kind": "mod",
@@ -9898,7 +9933,7 @@
       "title": "use std::collections::BTreeMap;"
     },
     {
-      "bytes": 15256,
+      "bytes": 15278,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
@@ -9929,7 +9964,7 @@
       ],
       "lines": 396,
       "path": "crates/mini-anon/src/maintenance.rs",
-      "sha256": "c23decfd26f0cf3cf572a2be55d842a5e89fdc48444235256dedf0c7fe15ab23",
+      "sha256": "20405eefc0a77b18a43c7daee37403b8de95c680d676352d88f7e63f0cac85f4",
       "symbols": [
         {
           "kind": "const",
@@ -10257,582 +10292,617 @@
       "title": "use std::collections::BTreeMap;"
     },
     {
-      "bytes": 83207,
+      "bytes": 94085,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
         "node",
         "contact",
-        "anonnode",
         "std",
+        "anonnode",
         "one",
-        "slot",
         "policy",
-        "public",
-        "service",
         "owner",
+        "locator",
         "const",
+        "usize",
         "new",
         "profile",
         "objectread",
         "read",
         "stop",
         "anonymousconnector",
-        "contacts",
-        "through",
-        "reads",
+        "public",
+        "service",
         "its",
         "self",
-        "generation",
-        "connection"
+        "connection",
+        "kel",
+        "persona",
+        "authorised"
       ],
-      "lines": 2157,
+      "lines": 2424,
       "path": "crates/mini-anon/src/node.rs",
-      "sha256": "2d51c001abc4a19ee13cdcfa5297df8caec1d4dacf94aa7f429208ffbbc70f4e",
+      "sha256": "445b2bc1d7620001466cc852c7346cf52ff75c4504a8e1bceb28e9f5a3ce8088",
       "symbols": [
         {
           "kind": "const",
-          "line": 73,
+          "line": 76,
           "name": "MAX_SHOWN_TEXT"
         },
         {
           "kind": "const",
-          "line": 75,
+          "line": 78,
           "name": "READ_DEADLINE_MS"
         },
         {
           "kind": "const",
-          "line": 77,
+          "line": 80,
           "name": "MAX_REQUESTS_PER_CONNECTION"
         },
         {
           "kind": "const",
-          "line": 79,
+          "line": 82,
           "name": "CONNECTION_DEADLINE"
         },
         {
           "kind": "const",
-          "line": 81,
+          "line": 84,
           "name": "MAX_STORED_KELS"
         },
         {
           "kind": "type",
-          "line": 83,
+          "line": 86,
           "name": "Slot"
         },
         {
           "kind": "struct",
-          "line": 87,
+          "line": 90,
           "name": "Contact"
         },
         {
           "kind": "impl",
-          "line": 97,
+          "line": 100,
           "name": "Contact"
         },
         {
           "kind": "fn",
-          "line": 99,
+          "line": 102,
           "name": "authorised"
         },
         {
           "kind": "struct",
-          "line": 104,
+          "line": 109,
+          "name": "EvidenceOutcome"
+        },
+        {
+          "kind": "struct",
+          "line": 115,
           "name": "Inner"
         },
         {
           "kind": "struct",
-          "line": 114,
+          "line": 125,
           "name": "PublicHost"
         },
         {
           "kind": "impl",
-          "line": 120,
+          "line": 131,
           "name": "PublicHost"
         },
         {
           "kind": "fn",
-          "line": 122,
+          "line": 133,
           "name": "closed"
         },
         {
           "kind": "struct",
-          "line": 139,
+          "line": 150,
           "name": "AnonNode"
         },
         {
           "kind": "fn",
-          "line": 163,
+          "line": 178,
           "name": "private_dir"
         },
         {
           "kind": "fn",
-          "line": 172,
+          "line": 187,
           "name": "private_dir"
         },
         {
           "kind": "fn",
-          "line": 176,
+          "line": 191,
           "name": "read_bounded"
         },
         {
           "kind": "fn",
-          "line": 188,
+          "line": 203,
           "name": "kel_file_name"
         },
         {
           "kind": "impl",
-          "line": 201,
+          "line": 216,
           "name": "AnonNode<C>"
         },
         {
           "kind": "fn",
-          "line": 204,
+          "line": 219,
           "name": "new"
         },
         {
           "kind": "fn",
-          "line": 255,
+          "line": 271,
           "name": "inner"
         },
         {
           "kind": "fn",
-          "line": 262,
+          "line": 278,
           "name": "set_profile"
         },
         {
           "kind": "fn",
-          "line": 267,
+          "line": 283,
           "name": "profile"
         },
         {
           "kind": "fn",
-          "line": 272,
+          "line": 288,
           "name": "public_host"
         },
         {
           "kind": "fn",
-          "line": 283,
+          "line": 299,
           "name": "policy"
         },
         {
           "kind": "fn",
-          "line": 293,
+          "line": 309,
           "name": "publish"
         },
         {
           "kind": "fn",
-          "line": 307,
+          "line": 323,
           "name": "lock_maintenance"
         },
         {
           "kind": "fn",
-          "line": 314,
+          "line": 330,
           "name": "unpublish"
         },
         {
           "kind": "fn",
-          "line": 319,
+          "line": 335,
           "name": "unpublish_locked"
         },
         {
           "kind": "fn",
-          "line": 326,
+          "line": 342,
           "name": "kel_files"
         },
         {
           "kind": "fn",
-          "line": 337,
+          "line": 353,
           "name": "persist_kel"
         },
         {
           "kind": "fn",
-          "line": 357,
+          "line": 373,
           "name": "add_contact"
         },
         {
           "kind": "fn",
-          "line": 461,
+          "line": 477,
           "name": "add_retirement"
         },
         {
           "kind": "fn",
-          "line": 492,
+          "line": 508,
           "name": "replace_published"
         },
         {
           "kind": "fn",
-          "line": 514,
+          "line": 535,
+          "name": "set_evidence"
+        },
+        {
+          "kind": "fn",
+          "line": 561,
+          "name": "apply_evidence"
+        },
+        {
+          "kind": "fn",
+          "line": 593,
           "name": "contact_count"
         },
         {
           "kind": "fn",
-          "line": 519,
+          "line": 598,
           "name": "is_stopped"
         },
         {
           "kind": "fn",
-          "line": 525,
+          "line": 604,
           "name": "stop_all"
         },
         {
           "kind": "struct",
-          "line": 532,
+          "line": 611,
           "name": "ApprovedObjects"
         },
         {
           "kind": "impl",
-          "line": 534,
+          "line": 613,
           "name": "ObjectRead"
         },
         {
           "kind": "fn",
-          "line": 535,
+          "line": 614,
           "name": "read_object"
         },
         {
           "kind": "const",
-          "line": 541,
+          "line": 620,
           "name": "HISTORICAL_MARKER"
         },
         {
           "kind": "fn",
-          "line": 543,
+          "line": 622,
           "name": "shown"
         },
         {
           "kind": "impl",
-          "line": 548,
+          "line": 627,
           "name": "LocalCore"
         },
         {
           "kind": "fn",
-          "line": 549,
+          "line": 628,
           "name": "status"
         },
         {
           "kind": "fn",
-          "line": 568,
+          "line": 647,
           "name": "read"
         },
         {
           "kind": "fn",
-          "line": 655,
+          "line": 745,
           "name": "stop"
         },
         {
           "kind": "const",
-          "line": 665,
+          "line": 755,
           "name": "MAX_PUBLIC_WORKERS"
         },
         {
           "kind": "const",
-          "line": 668,
+          "line": 758,
           "name": "NOT_SERVING"
         },
         {
           "kind": "fn",
-          "line": 674,
+          "line": 764,
           "name": "serve_public"
         },
         {
           "kind": "fn",
-          "line": 685,
+          "line": 775,
           "name": "serve_public_with_deadline"
         },
         {
           "kind": "fn",
-          "line": 744,
+          "line": 834,
           "name": "serve_one_connection"
         },
         {
           "kind": "mod",
-          "line": 776,
+          "line": 866,
           "name": "tests"
         },
         {
           "kind": "const",
-          "line": 792,
+          "line": 882,
           "name": "NET"
         },
         {
           "kind": "const",
-          "line": 793,
+          "line": 883,
           "name": "NOW"
         },
         {
           "kind": "fn",
-          "line": 795,
+          "line": 885,
           "name": "clock"
         },
         {
           "kind": "struct",
-          "line": 801,
+          "line": 891,
           "name": "Direct"
         },
         {
           "kind": "impl",
-          "line": 802,
+          "line": 892,
           "name": "AnonymousConnector"
         },
         {
           "kind": "fn",
-          "line": 803,
+          "line": 893,
           "name": "connect_public"
         },
         {
           "kind": "struct",
-          "line": 825,
+          "line": 915,
           "name": "Never"
         },
         {
           "kind": "impl",
-          "line": 826,
+          "line": 916,
           "name": "AnonymousConnector"
         },
         {
           "kind": "fn",
-          "line": 827,
+          "line": 917,
           "name": "connect_public"
         },
         {
           "kind": "struct",
-          "line": 839,
+          "line": 929,
           "name": "Source"
         },
         {
           "kind": "impl",
-          "line": 840,
+          "line": 930,
           "name": "ObjectRead"
         },
         {
           "kind": "fn",
-          "line": 841,
+          "line": 931,
           "name": "read_object"
         },
         {
           "kind": "struct",
-          "line": 846,
+          "line": 936,
           "name": "Many"
         },
         {
           "kind": "impl",
-          "line": 847,
+          "line": 937,
           "name": "ObjectRead"
         },
         {
           "kind": "fn",
-          "line": 848,
+          "line": 938,
           "name": "read_object"
         },
         {
           "kind": "struct",
-          "line": 853,
+          "line": 943,
           "name": "World"
         },
         {
           "kind": "fn",
-          "line": 859,
+          "line": 949,
           "name": "view_for"
         },
         {
           "kind": "fn",
-          "line": 871,
+          "line": 961,
           "name": "world"
         },
         {
           "kind": "fn",
-          "line": 903,
+          "line": 993,
           "name": "dir"
         },
         {
           "kind": "fn",
-          "line": 909,
+          "line": 999,
           "name": "node"
         },
         {
           "kind": "fn",
-          "line": 914,
+          "line": 1004,
           "name": "start_service"
         },
         {
           "kind": "fn",
-          "line": 932,
+          "line": 1022,
           "name": "link"
         },
         {
           "kind": "fn",
-          "line": 941,
+          "line": 1031,
           "name": "raw_request"
         },
         {
           "kind": "fn",
-          "line": 964,
+          "line": 1054,
           "name": "a_new_node_is_offline_and_reads_nothing_until_the_owner_enables_it"
         },
         {
           "kind": "fn",
-          "line": 993,
+          "line": 1083,
           "name": "two_nodes_publish_and_read_end_to_end_with_policy_enforced"
         },
         {
           "kind": "fn",
-          "line": 1023,
+          "line": 1113,
           "name": "hosting_is_closed_unless_the_profile_is_anonymous_only"
         },
         {
           "kind": "fn",
-          "line": 1062,
+          "line": 1152,
           "name": "a_withdrawn_view_is_not_served_even_to_a_connection_opened_before_it"
         },
         {
           "kind": "fn",
-          "line": 1100,
+          "line": 1190,
           "name": "publishing_requires_the_current_generation_and_an_empty_slot"
         },
         {
           "kind": "fn",
-          "line": 1135,
+          "line": 1225,
           "name": "unpublishing_makes_the_service_refuse_new_reads"
         },
         {
           "kind": "fn",
-          "line": 1152,
+          "line": 1242,
           "name": "a_contact_is_pinned_durably_and_a_restart_still_refuses_a_rollback"
         },
         {
           "kind": "fn",
-          "line": 1192,
+          "line": 1282,
           "name": "rival_bundle"
         },
         {
           "kind": "fn",
-          "line": 1216,
+          "line": 1306,
           "name": "the_public_service_refuses_a_non_loopback_listener"
         },
         {
           "kind": "fn",
-          "line": 1234,
+          "line": 1324,
           "name": "two_nodes_cannot_share_a_state_directory"
         },
         {
           "kind": "fn",
-          "line": 1261,
+          "line": 1351,
           "name": "rotating_persona"
         },
         {
           "kind": "fn",
-          "line": 1272,
+          "line": 1362,
           "name": "issue"
         },
         {
           "kind": "fn",
-          "line": 1289,
+          "line": 1379,
           "name": "key_history_freshness_survives_a_restart"
         },
         {
           "kind": "fn",
-          "line": 1320,
+          "line": 1410,
           "name": "a_revoking_history_cuts_off_the_cached_contact_even_when_its_own_locator_is_unusable"
         },
         {
           "kind": "fn",
-          "line": 1358,
+          "line": 1448,
           "name": "the_stored_history_capacity_is_checked_before_anything_is_committed"
         },
         {
           "kind": "fn",
-          "line": 1390,
+          "line": 1480,
           "name": "content_that_does_not_verify_as_the_personas_is_never_shown"
         },
         {
           "kind": "fn",
-          "line": 1425,
+          "line": 1515,
           "name": "a_client_that_trickles_bytes_cannot_hold_the_service_past_the_deadline"
         },
         {
           "kind": "fn",
-          "line": 1471,
+          "line": 1561,
           "name": "stop_releases_a_reader_blocked_on_a_silent_service"
         },
         {
           "kind": "fn",
-          "line": 1494,
+          "line": 1584,
           "name": "a_grant_from_another_broker_is_refused_by_the_connector"
         },
         {
           "kind": "fn",
-          "line": 1530,
+          "line": 1620,
           "name": "equivocation_evidence_is_durable_even_though_the_contact_is_rejected"
         },
         {
           "kind": "fn",
-          "line": 1552,
+          "line": 1642,
           "name": "a_retired_publishers_content_is_shown_only_with_the_roots_endorsement"
         },
         {
           "kind": "fn",
-          "line": 1657,
+          "line": 1747,
           "name": "replacing_what_is_published_withdraws_the_old_snapshot_first"
         },
         {
           "kind": "fn",
-          "line": 1679,
+          "line": 1769,
           "name": "revocation_evidence_survives_a_stale_delegate_history_in_the_same_bundle"
         },
         {
           "kind": "fn",
-          "line": 1733,
+          "line": 1823,
           "name": "an_oversized_request_is_refused_from_its_header_without_reading_the_body"
         },
         {
           "kind": "fn",
-          "line": 1770,
+          "line": 1860,
           "name": "a_reply_stops_being_written_the_moment_it_is_cancelled"
         },
         {
           "kind": "fn",
-          "line": 1801,
+          "line": 1891,
           "name": "withdrawing_the_publication_stops_a_large_reply_in_flight"
         },
         {
           "kind": "fn",
-          "line": 1875,
+          "line": 1965,
           "name": "stalled_clients_do_not_starve_an_honest_reader_and_stop_ends_them_promptly"
         },
         {
           "kind": "fn",
-          "line": 1909,
+          "line": 1999,
           "name": "new_connections_are_dropped_only_when_every_worker_is_busy"
         },
         {
           "kind": "fn",
-          "line": 1941,
+          "line": 2031,
           "name": "many_posts"
         },
         {
           "kind": "fn",
-          "line": 1962,
+          "line": 2052,
           "name": "a_listing_larger_than_one_page_is_fully_traversable_in_order"
         },
         {
           "kind": "fn",
-          "line": 1997,
+          "line": 2087,
           "name": "scripted_service"
         },
         {
           "kind": "fn",
-          "line": 2021,
+          "line": 2111,
           "name": "a_hostile_service_cannot_corrupt_or_stretch_a_listing"
         },
         {
           "kind": "fn",
-          "line": 2089,
+          "line": 2179,
           "name": "a_publication_that_changes_between_pages_never_skips_or_repeats_a_surviving_id"
         },
         {
           "kind": "fn",
-          "line": 2148,
+          "line": 2237,
+          "name": "locator_at"
+        },
+        {
+          "kind": "fn",
+          "line": 2259,
+          "name": "endpoint_of"
+        },
+        {
+          "kind": "fn",
+          "line": 2270,
+          "name": "opening_a_persona_refreshes_its_contact_and_endorsements_from_what_the_publisher_serves"
+        },
+        {
+          "kind": "fn",
+          "line": 2338,
+          "name": "evidence_from_a_hostile_service_cannot_introduce_roll_back_or_replace_anything"
+        },
+        {
+          "kind": "fn",
+          "line": 2415,
           "name": "an_unavailable_reply_is_a_typed_refusal_not_a_hang"
         }
       ],
@@ -12112,178 +12182,183 @@
       "title": "use std::net::TcpStream;"
     },
     {
-      "bytes": 16252,
+      "bytes": 20823,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
-        "ids",
         "persona",
-        "anonerror",
+        "ids",
         "string",
-        "request",
-        "malformed",
-        "objectid",
-        "const",
-        "usize",
-        "vec",
         "self",
-        "max_id_len",
-        "refusal",
+        "request",
         "reader",
+        "anonerror",
+        "const",
+        "refusal",
+        "malformed",
+        "did",
+        "objectid",
+        "usize",
         "bytes",
         "approved",
         "page",
+        "vec",
         "as_str",
-        "return",
-        "err",
         "public_read_version",
+        "max_id_len",
         "publicreadrequest",
         "object",
-        "refused"
+        "refused",
+        "being"
       ],
-      "lines": 467,
+      "lines": 584,
       "path": "crates/mini-anon/src/proto.rs",
-      "sha256": "c8b8b77fbd75486caf09ffeb0f1ffa107f79432cba09fdab64f14fb65db7b9cf",
+      "sha256": "69f66556a64368558abac7891ff311a5271e5e607e21ec1a1851b5b396eda4cc",
       "symbols": [
         {
           "kind": "const",
-          "line": 21,
+          "line": 23,
           "name": "PUBLIC_READ_VERSION"
         },
         {
           "kind": "const",
-          "line": 23,
+          "line": 25,
           "name": "MAX_REQUEST_IDS"
         },
         {
           "kind": "const",
-          "line": 25,
+          "line": 27,
           "name": "MAX_ID_LEN"
         },
         {
           "kind": "const",
-          "line": 27,
+          "line": 29,
           "name": "MAX_REQUEST_BYTES"
         },
         {
           "kind": "const",
-          "line": 29,
+          "line": 31,
           "name": "MAX_RESPONSE_BYTES"
         },
         {
           "kind": "const",
-          "line": 31,
+          "line": 33,
           "name": "RESPONSE_FRAMING_ALLOWANCE"
         },
         {
           "kind": "enum",
-          "line": 35,
+          "line": 37,
           "name": "PublicReadRequest"
         },
         {
           "kind": "enum",
-          "line": 55,
+          "line": 64,
           "name": "Refusal"
         },
         {
           "kind": "enum",
-          "line": 66,
+          "line": 75,
           "name": "PublicReadResponse"
         },
         {
           "kind": "impl",
-          "line": 81,
+          "line": 92,
           "name": "PublicReadRequest"
         },
         {
           "kind": "fn",
-          "line": 83,
+          "line": 94,
           "name": "to_bytes"
         },
         {
           "kind": "fn",
-          "line": 111,
+          "line": 126,
           "name": "from_bytes"
         },
         {
           "kind": "impl",
-          "line": 158,
+          "line": 174,
           "name": "PublicReadResponse"
         },
         {
           "kind": "fn",
-          "line": 160,
+          "line": 176,
           "name": "to_bytes"
         },
         {
           "kind": "fn",
-          "line": 188,
+          "line": 215,
           "name": "from_bytes"
         },
         {
           "kind": "fn",
-          "line": 195,
+          "line": 222,
           "name": "from_bytes_bounded"
         },
         {
           "kind": "fn",
-          "line": 249,
+          "line": 298,
           "name": "serve"
         },
         {
           "kind": "fn",
-          "line": 265,
+          "line": 314,
           "name": "answer"
         },
         {
           "kind": "mod",
-          "line": 309,
+          "line": 363,
           "name": "tests"
         },
         {
           "kind": "struct",
-          "line": 318,
+          "line": 372,
           "name": "Fake"
         },
         {
           "kind": "impl",
-          "line": 319,
+          "line": 373,
           "name": "ObjectRead"
         },
         {
           "kind": "fn",
-          "line": 320,
+          "line": 374,
           "name": "read_object"
         },
         {
           "kind": "fn",
-          "line": 325,
+          "line": 379,
           "name": "setup"
         },
         {
           "kind": "fn",
-          "line": 343,
+          "line": 397,
           "name": "list_and_fetch_round_trip"
         },
         {
           "kind": "fn",
-          "line": 379,
+          "line": 433,
           "name": "wrong_persona_unknown_id_and_garbage_are_refused_without_detail"
         },
         {
           "kind": "fn",
-          "line": 407,
+          "line": 461,
           "name": "stop_and_expiry_surface_as_unavailable"
         },
         {
           "kind": "fn",
-          "line": 429,
+          "line": 483,
           "name": "requests_have_no_reader_identity_and_reject_trailing_or_oversized_input"
         },
         {
           "kind": "fn",
-          "line": 453,
+          "line": 507,
           "name": "duplicate_ids_are_malformed_on_the_wire"
+        },
+        {
+          "kind": "fn",
+          "line": 522,
+          "name": "evidence_is_served_only_while_the_view_is_live_and_within_its_bounds"
         }
       ],
       "title": "use did_mini::Did;"
@@ -12441,7 +12516,7 @@
       "title": "use std::collections::BTreeSet;"
     },
     {
-      "bytes": 10645,
+      "bytes": 12062,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
@@ -12470,9 +12545,9 @@
         "header",
         "body"
       ],
-      "lines": 280,
+      "lines": 315,
       "path": "crates/mini-anon/src/service.rs",
-      "sha256": "a519356b813accea3861345064201aa0a9b7d92421a273e67bec76724bca01dc",
+      "sha256": "bf262d96de880c7242a7222c118055134b33bc37feafbc0a11c81e476adaad69",
       "symbols": [
         {
           "kind": "const",
@@ -12551,13 +12626,23 @@
         },
         {
           "kind": "const",
-          "line": 230,
+          "line": 232,
           "name": "MAX_LIST_PAGES"
         },
         {
           "kind": "fn",
-          "line": 237,
+          "line": 239,
           "name": "list_approved"
+        },
+        {
+          "kind": "fn",
+          "line": 248,
+          "name": "list_approved_with"
+        },
+        {
+          "kind": "fn",
+          "line": 297,
+          "name": "fetch_evidence_with"
         }
       ],
       "title": "use mini_bearer::Bearer;"
@@ -13007,7 +13092,7 @@
       "title": "use std::fs;"
     },
     {
-      "bytes": 15031,
+      "bytes": 15308,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
@@ -13036,9 +13121,9 @@
         "world",
         "accepts"
       ],
-      "lines": 447,
+      "lines": 454,
       "path": "crates/mini-anon/tests/adversarial_decoders.rs",
-      "sha256": "addd329f49eb10647422e5c42532a97d60cf09c395a268541ef09cb7af99154a",
+      "sha256": "f744ed8330c6ba1db30c0f1816b80ba76361fea6f2142f6862239bfc844035d4",
       "symbols": [
         {
           "kind": "struct",
@@ -13112,19 +13197,19 @@
         },
         {
           "kind": "fn",
-          "line": 381,
+          "line": 388,
           "name": "names_links_and_onion_addresses_survive_mutation"
         },
         {
           "kind": "fn",
-          "line": 407,
+          "line": 414,
           "name": "the_http_parser_survives_mutation_and_splicing"
         }
       ],
       "title": "use std::time::{Duration, Instant};"
     },
     {
-      "bytes": 43292,
+      "bytes": 44303,
       "group": "crate:mini-anon",
       "headings": [],
       "keywords": [
@@ -13153,9 +13238,9 @@
         "format",
         "digest"
       ],
-      "lines": 1229,
+      "lines": 1254,
       "path": "crates/mini-anon/tests/node_binary.rs",
-      "sha256": "ca81f195698f3144ca21d4e60b94228a54f63df54f56e6e763c56c792c821c28",
+      "sha256": "9b9dc394359e91004c675f6395fffac0b35eef4afe7116b1ed9ee2afd73e7306",
       "symbols": [
         {
           "kind": "fn",
@@ -13294,42 +13379,42 @@
         },
         {
           "kind": "fn",
-          "line": 892,
+          "line": 917,
           "name": "have"
         },
         {
           "kind": "fn",
-          "line": 901,
+          "line": 926,
           "name": "egress_violations"
         },
         {
           "kind": "fn",
-          "line": 933,
+          "line": 958,
           "name": "trace_path"
         },
         {
           "kind": "fn",
-          "line": 941,
+          "line": 966,
           "name": "spawn_traced"
         },
         {
           "kind": "fn",
-          "line": 971,
+          "line": 996,
           "name": "the_egress_checker_flags_real_leaks_so_a_clean_trace_means_something"
         },
         {
           "kind": "fn",
-          "line": 1011,
+          "line": 1036,
           "name": "an_offline_node_makes_no_network_syscall_beyond_loopback"
         },
         {
           "kind": "fn",
-          "line": 1044,
+          "line": 1069,
           "name": "an_anonymous_publisher_with_tor_and_owner_flows_stays_on_loopback"
         },
         {
           "kind": "fn",
-          "line": 1100,
+          "line": 1125,
           "name": "a_running_node_withdraws_an_object_on_request_without_a_restart"
         }
       ],
@@ -123899,7 +123984,7 @@
       "title": "Contributor task brief"
     },
     {
-      "bytes": 1701288,
+      "bytes": 1702186,
       "group": "docs",
       "headings": [
         {
@@ -124331,7 +124416,7 @@
       ],
       "lines": 27019,
       "path": "docs/DECISION_LOG.md",
-      "sha256": "0d30fc7252c7d4f119295b8d6514a613a998df698cc3bfc61c278420c06fd0da",
+      "sha256": "ed89bc534208893e439a8999c658c4b0909694d72464c9e6b86c48d382e59533",
       "symbols": [],
       "title": "Decision Log"
     },
@@ -125744,7 +125829,7 @@
       "title": "Mininet social network product contract"
     },
     {
-      "bytes": 227694,
+      "bytes": 228147,
       "group": "docs",
       "headings": [
         {
@@ -125964,9 +126049,9 @@
         "read-only",
         "top"
       ],
-      "lines": 3431,
+      "lines": 3436,
       "path": "docs/STATUS.md",
-      "sha256": "e310ca2fcdf310914db62f42d64f5ba0f08cd576e8e95118d1711ea21d8c730d",
+      "sha256": "4376b4510d3291140f458b6864843aafbcae296f39b46f632c21e6cbc6c7f2fa",
       "symbols": [],
       "title": "Implementation status"
     },
