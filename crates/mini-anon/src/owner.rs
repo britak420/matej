@@ -486,23 +486,31 @@ impl SignerSlot {
     pub fn reload_if_changed(&self) -> Result<SignerReload> {
         let bytes = read_secret_file(&self.path)?;
         let d = digest(&bytes);
-        {
-            let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
-            if *seen == d {
-                return Ok(SignerReload::Unchanged);
-            }
-            *seen = d;
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        if *seen == d {
+            return Ok(SignerReload::Unchanged);
         }
-        let candidate = OnlineSigner::from_file_bytes(&self.path, &bytes)?;
+        // Refused, untrusted bytes can be cached to avoid repeated hostile
+        // parsing. A valid update whose *durability* failed must NOT be
+        // cached: the next poll must retry the exact same bytes.
+        let candidate = match OnlineSigner::from_file_bytes(&self.path, &bytes) {
+            Ok(candidate) => candidate,
+            Err(e) => {
+                *seen = d;
+                return Err(e);
+            }
+        };
         let mut current = self.current.lock().unwrap_or_else(|p| p.into_inner());
         if !candidate.at_least_as_recent_as(&current) {
+            *seen = d;
             return Err(AnonError::Rollback);
         }
-        // Commit the *public* trust checkpoint before adopting the new
-        // signing key in memory. If the checkpoint cannot be made durable,
-        // refuse the transition: restart must never resurrect the old key.
+        // Commit the public trust checkpoint before adopting the new signer.
+        // Leave 'seen' unchanged if the write fails so recovery remains
+        // retryable after a transient full disk or temporary I/O error.
         save_signer_pin(&signer_pin_path(&self.path), &candidate)?;
         *current = std::sync::Arc::new(candidate);
+        *seen = d;
         Ok(SignerReload::Adopted)
     }
 }
@@ -756,6 +764,36 @@ mod tests {
         root.export_signer(&signer_path).unwrap();
         assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Adopted);
         assert_ne!(slot.current().publisher_did(), trusted_publisher);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_trust_checkpoint_is_retried_without_changing_signer() {
+        let d = dir("checkpoint-write-retry");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        let path = d.join("hot/signer");
+        root.export_signer(&path).unwrap();
+        let slot = SignerSlot::open(&path).unwrap();
+        let old = slot.current().publisher_did();
+        root.replace_publisher().unwrap();
+        root.export_signer(&path).unwrap();
+
+        // Simulate a filesystem write failure, not an invalid signer. The
+        // atomic rename cannot replace a directory with a regular file.
+        let pin = signer_pin_path(&path);
+        let backup = d.join("hot/pin-backup");
+        std::fs::rename(&pin, &backup).unwrap();
+        std::fs::create_dir(&pin).unwrap();
+        assert!(slot.reload_if_changed().is_err());
+        assert_eq!(slot.current().publisher_did(), old);
+        // Same new signer bytes must still be retried, not marked as seen.
+        assert!(slot.reload_if_changed().is_err());
+
+        std::fs::remove_dir(&pin).unwrap();
+        std::fs::rename(&backup, &pin).unwrap();
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Adopted);
+        assert_ne!(slot.current().publisher_did(), old);
+        drop(slot);
         std::fs::remove_dir_all(d).unwrap();
     }
 
