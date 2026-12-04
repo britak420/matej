@@ -316,3 +316,240 @@ fn an_upgrade_then_explicit_rollback_round_trips_correctly() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn activation_rechecks_bytes_after_owner_approval_wait() {
+    for (reconstructed, existing) in [(false, false), (true, false), (false, true), (true, true)] {
+        for missing in [false, true] {
+            let dir = tempdir("changed-after-preflight");
+            let mut store = Store::new(MemoryBackend::new());
+            let release = a_verified_release(&mut store, 60, b"approved binary", "1.0.0");
+            let installer = Installer::new(&dir).unwrap();
+            if existing {
+                let old = a_verified_release(&mut store, 70, b"old binary", "0.9.0");
+                let staged = installer.stage(&store, &old, 10).unwrap();
+                let passed = installer.preflight(&staged, 20).unwrap();
+                let activation = installer
+                    .activate(&passed, &OwnerApproval::new(old.id, 30))
+                    .unwrap();
+                installer.health_check(activation, || true, 40).unwrap();
+            }
+            let staged = installer.stage(&store, &release, 100).unwrap();
+            let passed = installer.preflight(&staged, 200).unwrap();
+            let passed = if reconstructed {
+                Installer::new(&dir)
+                    .unwrap()
+                    .preflight_passed(&release.id)
+                    .unwrap()
+            } else {
+                passed
+            };
+            let before = fs::read(dir.join("event_log.bin")).unwrap();
+            let current = installer.current().unwrap();
+            let previous = fs::read(dir.join("previous")).ok();
+            if missing {
+                fs::remove_file(&staged.path).unwrap();
+            } else {
+                fs::write(&staged.path, b"tampered binary").unwrap();
+            }
+            let result = installer.activate(&passed, &OwnerApproval::new(release.id.clone(), 300));
+            if missing {
+                assert!(
+                    matches!(result, Err(InstallerError::StagedArtifactMissing)),
+                    "{result:?}"
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(InstallerError::DigestMismatch)),
+                    "{result:?}"
+                );
+            }
+            assert_eq!(installer.current().unwrap(), current);
+            assert_eq!(fs::read(dir.join("previous")).ok(), previous);
+            assert_eq!(fs::read(dir.join("event_log.bin")).unwrap(), before);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_replaces_artifact_symlink_without_following_it() {
+    let dir = tempdir("artifact-symlink");
+    let installer = Installer::new(&dir).unwrap();
+    let mut store = Store::new(MemoryBackend::new());
+    let release = a_verified_release(&mut store, 100, b"release binary", "1.0.0");
+    let outside = dir.join("unrelated-user-data");
+    fs::write(&outside, b"preserve me").unwrap();
+    let staged_dir = dir.join("staged").join(release.id.as_str());
+    fs::create_dir_all(&staged_dir).unwrap();
+    let artifact = staged_dir.join("artifact");
+    std::os::unix::fs::symlink(&outside, &artifact).unwrap();
+
+    let staged = installer.stage(&store, &release, 100).unwrap();
+    assert_eq!(fs::read(&outside).unwrap(), b"preserve me");
+    assert!(!fs::symlink_metadata(&artifact)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read(&staged.path).unwrap(), b"release binary");
+    assert!(installer.current().unwrap().is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn staging_failure_preserves_existing_complete_artifact() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir("artifact-create-denied");
+    let installer = Installer::new(&dir).unwrap();
+    let mut store = Store::new(MemoryBackend::new());
+    let release = a_verified_release(&mut store, 110, b"release binary", "1.0.0");
+    let staged_dir = dir.join("staged").join(release.id.as_str());
+    fs::create_dir_all(&staged_dir).unwrap();
+    let artifact = staged_dir.join("artifact");
+    fs::write(&artifact, b"prior complete artifact").unwrap();
+    fs::set_permissions(&staged_dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = staged_dir.join("permission-probe");
+    if fs::write(&probe, b"").is_ok() {
+        fs::set_permissions(&staged_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        eprintln!("temporary-file permission fault requires an unprivileged user");
+        return;
+    }
+    let result = installer.stage(&store, &release, 100);
+    fs::set_permissions(&staged_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(result, Err(InstallerError::Io(_))), "{result:?}");
+    assert_eq!(fs::read(&artifact).unwrap(), b"prior complete artifact");
+    assert!(installer.current().unwrap().is_none());
+    assert!(!installer
+        .event_log()
+        .unwrap()
+        .iter()
+        .any(|event| event.kind == mini_installer::InstallEventKind::Staged));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn rollback_marker_failure_does_not_switch_the_active_release() {
+    for existing in [false, true] {
+        for kind in ["directory", "invalid", "symlink"] {
+            let dir = tempdir("marker-failure");
+            let installer = Installer::new(&dir).unwrap();
+            let mut store = Store::new(MemoryBackend::new());
+            if existing {
+                let old = a_verified_release(&mut store, 120, b"old binary", "0.9.0");
+                let staged = installer.stage(&store, &old, 10).unwrap();
+                let passed = installer.preflight(&staged, 20).unwrap();
+                let active = installer
+                    .activate(&passed, &OwnerApproval::new(old.id, 30))
+                    .unwrap();
+                installer.health_check(active, || true, 40).unwrap();
+            }
+            let release = a_verified_release(&mut store, 130, b"new binary", "1.0.0");
+            let staged = installer.stage(&store, &release, 100).unwrap();
+            let passed = installer.preflight(&staged, 200).unwrap();
+            let current = installer.current().unwrap();
+            let history = fs::read(dir.join("event_log.bin")).unwrap();
+            let marker = dir.join("previous");
+            let outside = dir.join("unrelated-data");
+            fs::write(&outside, release.id.as_str()).unwrap();
+            match kind {
+                "directory" => fs::create_dir(&marker).unwrap(),
+                "invalid" => fs::write(&marker, b"invalid release ID").unwrap(),
+                _ => std::os::unix::fs::symlink(&outside, &marker).unwrap(),
+            }
+            let result = installer.activate(&passed, &OwnerApproval::new(release.id.clone(), 300));
+            assert!(
+                matches!(result, Err(InstallerError::CorruptCurrentLink)),
+                "{result:?}"
+            );
+            assert_eq!(installer.current().unwrap(), current);
+            assert_eq!(fs::read(dir.join("event_log.bin")).unwrap(), history);
+            assert_eq!(fs::read_to_string(&outside).unwrap(), release.id.as_str());
+            match kind {
+                "directory" => assert!(marker.is_dir()),
+                "invalid" => assert_eq!(fs::read(&marker).unwrap(), b"invalid release ID"),
+                _ => assert_eq!(fs::read_link(&marker).unwrap(), outside),
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pointer_swap_failure_preserves_the_prior_rollback_marker() {
+    for old_count in [0, 1, 2] {
+        let dir = tempdir("pointer-failure");
+        let installer = Installer::new(&dir).unwrap();
+        let mut store = Store::new(MemoryBackend::new());
+        for index in 0..old_count {
+            let release = a_verified_release(
+                &mut store,
+                140 + index,
+                b"old binary",
+                &format!("0.{index}.0"),
+            );
+            let staged = installer.stage(&store, &release, 10).unwrap();
+            let passed = installer.preflight(&staged, 20).unwrap();
+            let active = installer
+                .activate(&passed, &OwnerApproval::new(release.id, 30))
+                .unwrap();
+            installer.health_check(active, || true, 40).unwrap();
+        }
+        let release = a_verified_release(&mut store, 150, b"new binary", "1.0.0");
+        let staged = installer.stage(&store, &release, 100).unwrap();
+        let passed = installer.preflight(&staged, 200).unwrap();
+        let current = installer.current().unwrap();
+        let marker = fs::read(dir.join("previous")).ok();
+        fs::create_dir(dir.join(format!("current.tmp.{}", std::process::id()))).unwrap();
+        let result = installer.activate(&passed, &OwnerApproval::new(release.id, 300));
+        assert!(result.is_err());
+        assert_eq!(installer.current().unwrap(), current);
+        assert_eq!(fs::read(dir.join("previous")).ok(), marker);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn activation_directory_write_failure_preserves_current_and_existing_marker() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir("marker-write-denied");
+    let installer = Installer::new(&dir).unwrap();
+    let mut store = Store::new(MemoryBackend::new());
+    for index in 0..2 {
+        let release = a_verified_release(
+            &mut store,
+            160 + index,
+            b"old binary",
+            &format!("0.{index}.0"),
+        );
+        let staged = installer.stage(&store, &release, 10).unwrap();
+        let passed = installer.preflight(&staged, 20).unwrap();
+        let active = installer
+            .activate(&passed, &OwnerApproval::new(release.id, 30))
+            .unwrap();
+        installer.health_check(active, || true, 40).unwrap();
+    }
+    let release = a_verified_release(&mut store, 170, b"new binary", "1.0.0");
+    let staged = installer.stage(&store, &release, 100).unwrap();
+    let passed = installer.preflight(&staged, 200).unwrap();
+    let current = installer.current().unwrap();
+    let marker = fs::read(dir.join("previous")).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(dir.join("permission-probe"), b"").is_ok() {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        eprintln!("rollback-marker permission fault requires an unprivileged user");
+        return;
+    }
+    let result = installer.activate(&passed, &OwnerApproval::new(release.id, 300));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    assert_eq!(installer.current().unwrap(), current);
+    assert_eq!(fs::read(dir.join("previous")).unwrap(), marker);
+    fs::remove_dir_all(dir).unwrap();
+}

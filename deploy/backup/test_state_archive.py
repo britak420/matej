@@ -77,6 +77,45 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual((self.root / "extract/mininet/key").read_bytes(), bytes(range(256)))
         self.assertEqual((self.root / "extract/mininet/key").stat().st_mode & 0o777, 0o600)
 
+    def test_invalid_staging_root_preserves_current_state(self):
+        for kind in ("missing", "file", "symlink"):
+            with self.subTest(kind=kind):
+                root = self.root / kind
+                root.mkdir()
+                state, staged, previous = (root / name for name in ("state", "stage", "previous"))
+                state.mkdir()
+                (state / "key").write_bytes(b"committed identity")
+                if kind == "file":
+                    staged.write_bytes(b"not a state directory")
+                elif kind == "symlink":
+                    staged.symlink_to(state, target_is_directory=True)
+                with self.assertRaises((ValueError, OSError)):
+                    archive.publish(staged, state, previous)
+                self.assertEqual((state / "key").read_bytes(), b"committed identity")
+                self.assertFalse(previous.exists())
+
+    @unittest.skipUnless(os.name == "posix" and os.geteuid() != 0,
+                         "permission failure requires an unprivileged POSIX user")
+    def test_unreadable_staging_subtree_prevents_publication(self):
+        state, staged, previous = (self.root / name for name in ("state", "stage", "previous"))
+        state.mkdir()
+        (state / "key").write_bytes(b"committed identity")
+        blocked = staged / "blocked"
+        blocked.mkdir(parents=True)
+        (blocked / "key").write_bytes(b"unflushed identity")
+        blocked.chmod(0)
+        try:
+            with self.assertRaises(PermissionError):
+                archive.publish(staged, state, previous)
+            self.assertEqual((state / "key").read_bytes(), b"committed identity")
+            self.assertFalse(previous.exists())
+            self.assertTrue(staged.is_dir())
+        finally:
+            # On the buggy implementation the staged directory was published.
+            for path in (staged / "blocked", state / "blocked"):
+                if path.exists():
+                    path.chmod(0o700)
+
     @unittest.skipUnless(os.name == "posix", "appliance directory fsync requires POSIX")
     def test_real_restore_process_crash_preserves_old_or_new_state(self):
         for point in ("staged", "old_preserved", "new_published"):

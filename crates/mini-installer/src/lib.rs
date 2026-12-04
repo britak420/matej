@@ -450,6 +450,12 @@ impl Installer {
         let dir = self.staged_dir(&verified.id);
         fs::create_dir_all(&dir)?;
         let path = dir.join(ARTIFACT_FILE);
+        // Do not truncate an existing artifact or follow its final symlink.
+        // Unix is this installer's supported activation profile; keep the
+        // existing staging behavior on other targets without a durability claim.
+        #[cfg(unix)]
+        mini_durable::atomic_replace(&path, &bytes)?;
+        #[cfg(not(unix))]
         fs::write(&path, &bytes)?;
 
         self.append_event(
@@ -554,11 +560,53 @@ impl Installer {
         if !target.is_dir() {
             return Err(InstallerError::StagedArtifactMissing);
         }
+        // Approval may arrive in a later process, long after preflight. Bind
+        // the bytes being activated to the recorded preflight digest again,
+        // before recording approval or changing either installation pointer.
+        // The log supplies integrity evidence, never owner authorization.
+        let preflight = self.last_event_for(&passed.release_id)?;
+        if preflight.kind != InstallEventKind::AwaitingOwnerApproval {
+            return Err(InstallerError::WrongState {
+                release_id: passed.release_id.clone(),
+                expected: InstallEventKind::AwaitingOwnerApproval,
+                found: preflight.kind,
+            });
+        }
+        let expected_digest = preflight
+            .artifact_digest
+            .ok_or(InstallerError::CorruptCurrentLink)?;
+        if preflight.to_version.as_ref() != Some(&passed.version) {
+            return Err(InstallerError::CorruptCurrentLink);
+        }
+        let bytes = fs::read(target.join(ARTIFACT_FILE)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                InstallerError::StagedArtifactMissing
+            } else {
+                InstallerError::Io(e)
+            }
+        })?;
+        if HashAlgorithm::Blake3.digest(&bytes) != expected_digest {
+            return Err(InstallerError::DigestMismatch);
+        }
+
         let previous = self.current()?;
         let from_version = match &previous {
             Some(prev) => self.version_of(prev)?,
             None => None,
         };
+
+        // Reject invalid existing rollback state before recording approval or
+        // switching current. In particular, never write through a marker symlink.
+        let marker = self.previous_marker();
+        match fs::symlink_metadata(&marker) {
+            Ok(metadata) if metadata.is_file() => {
+                let raw = fs::read_to_string(&marker)?;
+                ObjectId::parse(raw.trim()).map_err(|_| InstallerError::CorruptCurrentLink)?;
+            }
+            Ok(_) => return Err(InstallerError::CorruptCurrentLink),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
 
         self.append_event(
             InstallEventKind::OwnerApproved,

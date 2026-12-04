@@ -16,5 +16,8 @@ mini-media = { path = "../mini-media" }
 mini-objects = { path = "../mini-objects" }
 mini-store = { path = "../mini-store" }
 
+[target.'cfg(unix)'.dependencies]
+mini-durable = { path = "../mini-durable" }
+
 [dev-dependencies]
 did-mini = { path = "../did-mini" }

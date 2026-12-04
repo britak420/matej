@@ -6,8 +6,8 @@
 //! **Boundary rule, load-bearing:** this log is evidence of what the
 //! installer did. It is not permission to do anything. Every event here is
 //! written *after* the type-state transition it describes already
-//! succeeded -- nothing in this module, and nothing that reads this log,
-//! may gate or trigger an installer action. `Installer::activate` still
+//! succeeded. Records can reconstruct inputs and reject inconsistent or
+//! changed state, but cannot authorize an action. `Installer::activate` still
 //! requires a real [`crate::OwnerApproval`] to run; the `OwnerApproved`
 //! event merely records, after the fact, that one was presented.
 //!
@@ -425,9 +425,22 @@ impl InstallEvent {
 /// Append `event` to the log file at `path`, creating it if necessary.
 /// Genuinely append-only: opens with `O_APPEND` semantics
 /// ([`OpenOptions::append`]), never truncates or rewrites earlier bytes.
+/// Flushes the file before returning; on Unix also flushes the parent entry.
+/// The installer root and its ancestors must already be durable. Other targets
+/// have no directory-entry durability guarantee here. A failure can leave a
+/// visible event or partial tail: callers must stop and inspect, not blindly retry.
 pub(crate) fn append_event(path: &Path, event: &InstallEvent) -> std::io::Result<()> {
     let mut f = OpenOptions::new().create(true).append(true).open(path)?;
     f.write_all(&event.encode())?;
+    f.sync_all()?;
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::File::open(parent)?.sync_all()?;
+    }
     Ok(())
 }
 

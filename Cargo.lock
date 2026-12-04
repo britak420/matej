@@ -3121,6 +3121,7 @@ version = "0.0.1"
 dependencies = [
  "did-mini",
  "mini-crypto",
+ "mini-durable",
  "mini-forge",
  "mini-media",
  "mini-objects",

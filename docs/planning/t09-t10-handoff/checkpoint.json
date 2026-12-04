@@ -1,0 +1,253 @@
+{
+  "observed_on": "2026-10-22",
+  "human_lead": "current requesting user",
+  "canonical_main": "857b35c9648b37477366572940bf4f0298c39aa4",
+  "publication": "Merged progress through 5b02cda6b712fca7a3ee0f6eb40ab307b4e041dd is verified at origin/michals-main. New focused data-preservation fix prepared for the already-authorized push to that branch only. No PR, release or deployment.",
+  "ownership_verification": "All eleven T09/T10 primary crate directories named in the objective exist in the workspace. Current .github/CODEOWNERS routes them to @mininet-labs without per-team ownership, and no approved T09/T10 team mapping was located; use the human lead's assignment as task scope, not repository owner authority. No separate T10 lead is recorded.",
+  "authority_boundary": "Canonical trust-before-load was not independently established at session launch. Engineering, branch integration, commits and push to michals-main are explicitly user-authorized. No protocol authority, canonicalization, release or governance activation is claimed.",
+  "requirements": [
+    {
+      "requirement": "Windows byte-exact governance validation",
+      "implementation": "local .gitattributes LF pins for CLAUDE.md and decision 52",
+      "evidence": "runtime checker passed against separate LF checkpoint; 10 bootstrap tests passed; checkout filtering matches HEAD bytes",
+      "gap": "not committed or integrated; stale operating-state warning remains",
+      "dependency_owner": "T09 and human integration lead",
+      "next_action": "review local diff for integration",
+      "release_impact": "developer workflow reliability only",
+      "historical_evidence": true
+    },
+    {
+      "requirement": "Native migration, bounded serving and reviewed signing",
+      "implementation": "PR 373 at exact current head 2873ca489fe646e48501060a5e551c58f18a7b21; local tested service-lock and separate checkout-directory-budget proposals",
+      "evidence": "GitHub confirms PR #373 is open, mergeable, non-draft, and still at exact head 2873ca489fe646e48501060a5e551c58f18a7b21. Its current workspace snapshot blob b4c4049b32b2d62d0f3fd30527fc71423f36f08c matches the local checkout base. The local proposal retains service-lock ordering changes and adds a separate 100,000-directory budget to mini-forge checkout and mini-cli workspace snapshots, plus an exhausted-budget Forge regression and a 4,000-file/200-directory snapshot test. In Docker, cargo fmt --all -- --check passed; all 7 mini-cli repo workspace tests passed; full mini-forge suite passed (85 tests); mini-cli library Clippy passed with warnings denied; git diff --check passed. A 4,000-object signed commit/checkout extension was stopped after exceeding two minutes; the suite does not include that expensive test. No changes were committed or pushed. Current source already has case-insensitive metadata exclusion, executable-mode round-trip coverage, and correct current/proposed labels in `pr diff`, despite open or outdated review threads. Refreshed Actions for exact PR heads: all 5 PR #373 runs pass (CI 39788694569 plus Android, reproducibility, and governance); all 5 PR #371 runs pass (CI 39806691080 plus Android, reproducibility, and governance). PR #378 exact head still has CI failures 39788866451 and 39788865281; the other returned jobs pass.",
+      "gap": "The local checkout-directory and service-lock changes have not had human review or been applied to PR #373. Other active findings remain, including service peer capacity, cumulative storage quotas, import idempotence/history streaming, proposal-listing cost, and inventory transmitted-window/resumption contract. The latter and durable quota semantics need T03/T06 coordination before shared contracts change.",
+      "dependency_owner": "T09 with T03/T06 for transport/storage interfaces",
+      "next_action": "Route the local tested patches for review/integration. Continue reproducing unaddressed T09 findings that need no shared contract change; keep inventory cursor and durable quota semantics pending T03/T06 review.",
+      "release_impact": "branch implementation is not merged, target acceptance or Forge canonicality",
+      "historical_evidence": true
+    },
+    {
+      "requirement": "Accurate diagnostics catalogue for Resident stack",
+      "implementation": "resident-diagnostic-coverage.patch prepared against 6a5990b642b56af2f9556722cb90c91a3ff293b7",
+      "evidence": "PR #378 remains open/draft at exact head 14aef0d405fd3fe7ff6d0973bfeaffdaf9ffbb69. Current CI runs 39788866451 and 39788865281 fail in `mini-selftest/tests/coverage.rs::every_workspace_crate_is_classified`, which names `mini-resident` as missing; Windows Clippy passes, while the Windows test job fails at the same coverage assertion before packaging steps. The existing six-line `mini-resident` Gap classification is in the user\u2019s PR worktree `.codex-worktrees/t09-coverage`. In the isolated Docker environment, `cargo fmt --all -- --check` and `cargo test --locked --offline -p mini-selftest --test coverage` passed (6/6) against that exact worktree patch. No PR write or source modification was made this turn.",
+      "gap": "The tested classification patch remains uncommitted and unpublished; upstream PR head still fails CI. The failure only records diagnostic coverage status and does not implement new mini-resident runtime diagnostics.",
+      "dependency_owner": "T10 diagnostics and Resident stack contributor",
+      "next_action": "Have the human lead integrate the existing worktree patch into PR #378, then run the exact PR CI and confirm the remaining Windows packaging job completes on that updated head.",
+      "release_impact": "records diagnostic gap honestly; does not add runtime coverage",
+      "historical_evidence": true
+    },
+    {
+      "requirement": "Complete Beta contribution journey including policy/rewards",
+      "implementation": "PR 371 at 826290fb62efe01ecc2f29fcdd9f32ac2b57e452",
+      "evidence": "GitHub confirms PR #371 is open at exact current head 826290fb62efe01ecc2f29fcdd9f32ac2b57e452. Current `refs/pull/371/head` file reads show no public `read_finding` API or `finding show` command; campaign/finding/disposition CLI serializers still emit `author` instead of the established `author_identity_root`, despite earlier review replies claiming the JSON correction. The isolated local proposal is based on this exact current head and adds the finding reader/CLI path, author-field correction, README entry, and two-home regression. `cargo test --locked --offline -p mini-cli --test coordination_commands` passed (2 tests); full `mini-forge` passed (69 tests at that revision); rustfmt, mini-forge Clippy with warnings denied, and `git diff --check` passed. The proposal remains uncommitted and not sent upstream. Exact PR #371 head check runs are all green (5/5).",
+      "gap": "Issue 338 full contribution journey, authorized dispositions, grant policy/value verification, outage itinerary, one-way Forge/GoLive transition, independent post-test artifact, and required human review remain unverified. The local finding reader and JSON contract correction still need review and PR integration.",
+      "dependency_owner": "T09 with T05/T04",
+      "next_action": "Route the exact-head tested reader/JSON patch to the PR author for integration; continue verifying the remaining issue 338 acceptance gates and T05/T04 policy dependencies.",
+      "release_impact": "coordination objects alone do not close contribution gate",
+      "historical_evidence": true
+    },
+    {
+      "requirement": "T10 release packaging in the isolated Cargo environment",
+      "implementation": "packaging/windows/build-release.sh now honors CARGO_TARGET_DIR and strips CR from package version metadata",
+      "evidence": "Focused Docker tests passed: mini-installer (25 integration tests), mini-update (14), mini-windows-setup (78), and CLI Windows packaging/release integration (25). The host-simulated packaging workflow built and verified an embedded setup, installed and verified version 0.0.1, upgraded to 99.0.0, rolled back, then uninstalled while retaining user data. Temporary files and test directories were removed. The rebuilt persistent devcontainer also passed the CI-equivalent Windows GNU Clippy/type-check (`cargo clippy --target x86_64-pc-windows-gnu --all-targets --all-features` for mini-windows-vault, mini-windows-setup, mini-setup, mini-app-protocol, mini-app-service, mini-selftest, and mini-desktop; `-D warnings`).",
+      "gap": "Host simulation only. This does not validate a Windows target binary, real Windows shell/registry/shortcut behavior, code signing, real hardware, or a production release.",
+      "dependency_owner": "T10 and human integration lead",
+      "next_action": "Run the supported Windows-target CI and real Windows install/rollback drill; review the local script diff for integration.",
+      "release_impact": "Improves isolated developer/release workflow. Does not establish production readiness or a release gate.",
+      "historical_evidence": true
+    },
+    {
+      "requirement": "Refuse invalid or unreadable staged node state before restore publication",
+      "implementation": "michals-main at base 655eb2abd35993fe4dc0a9c02bbfce9ac15c058d plus deploy/backup/state_archive.py and test_state_archive.py local patch",
+      "evidence": "Before patch: 3 regression failures (file root, symlink root, unreadable subtree). After patch: all 7 Python archive tests passed as unprivileged Linux uid 1000, including subprocess crash cases. git diff --check passed. Pinned Debian Bookworm/Rust container with network disabled: test_backup_restore.sh passed all 9 checks, including encrypted round trip, maintenance lease, wrong passphrase, existing-state protection, corrupted/traversal archive rejection and simulated interrupted-rename recovery. Container Python suite passed 6 tests and skipped unprivileged-permission test as root; that test passed separately on host uid 1000.",
+      "gap": "No physical disk/power-loss, Windows, deployment or independent review evidence.",
+      "dependency_owner": "T10 release/recovery; T06 durability review (handoff not sent)",
+      "next_action": "Obtain T10/T06 review before integration; next inspect remaining release/install failure paths.",
+      "release_impact": "Preserves old state when validation cannot enumerate and flush a staged tree; no authority-policy or state-format change.",
+      "historical_evidence": true
+    },
+    {
+      "requirement": "Activate only bytes matching the recorded preflight after the owner approval wait",
+      "implementation": "michals-main base 655eb2abd35993fe4dc0a9c02bbfce9ac15c058d plus local mini-installer patch; no public type or disk-format change",
+      "evidence": "Regression failed before fix: changed bytes returned an Active ActivationRecord. Final cargo test --locked --offline -p mini-installer passed all 26 integration tests on Linux/Rust 1.95.0. Regression covers 8 combinations: changed/missing artifact, first install/upgrade, in-memory/reconstructed preflight. rustfmt check for source, rustfmt for test, Clippy all targets with warnings denied, git diff --check passed.",
+      "gap": "Directory remains caller-controlled; no protection against concurrent mutation after digest read. No full CLI integration, power-loss, Windows or independent review claim.",
+      "dependency_owner": "T10 installer, T09 CLI consumer; review handoff not sent",
+      "next_action": "Review exact patch and then address installation durability/serialization; do not claim release readiness",
+      "release_impact": "Rejects stale artifact integrity before approval events or pointer mutation. Matching explicit owner approval remains required."
+    },
+    {
+      "requirement": "Do not acknowledge installer event appends before required flushes succeed",
+      "implementation": "2f7324fd9f65930d4ebaa8fd65cc85d9f67ba738 on michals-main; sync_all on file, plus parent directory on Unix",
+      "evidence": "Two new Linux syscall/permission regressions failed before patch (staging incorrectly succeeded). Built with cargo test --locked --offline -p mini-installer --no-run on pinned Rust 1.95.0. After patch, all 28 integration tests passed from the resulting binaries on Linux uid 1000, including both real file/parent flush failures. rustfmt source check and test formatting passed; cargo clippy --locked --offline -p mini-installer --all-targets -- -D warnings passed.",
+      "gap": "Partial append or failed barrier may leave visible bytes; stop/inspect rather than blind retry. Durable installer-root creation, artifacts, pointer/rollback transactions, writer exclusion and physical power-loss evidence remain open. Non-Unix only has file flush, not parent-entry durability.",
+      "dependency_owner": "T10 installer and T09 CLI consumer; independent review not yet performed",
+      "next_action": "Review and harden the multi-file activation recovery transaction, preserving explicit owner approval.",
+      "release_impact": "Prevents success acknowledgment and subsequent staging when the first log barrier fails; not a full crash-safety claim."
+    },
+    {
+      "requirement": "Stage Unix artifact bytes without following final symlinks or truncating existing artifacts on failed publication",
+      "implementation": "8d956c0ee90981adac7e64dda0e5aa5b861300f7; Unix-only mini-durable dependency and atomic_replace at artifact write. Cargo.lock only adds the existing workspace dependency.",
+      "evidence": "Before fix, symlink regression failed because unrelated target data was overwritten. After fix, all 30 installer integration tests passed as Linux uid 1000, including denied temporary-file creation preserving prior bytes and no Staged event. Rust 1.95.0 cargo test --locked --offline --no-run, rustfmt and Clippy all-targets with warnings denied passed.",
+      "gap": "Ancestor directories remain owner-controlled; no concurrent-writer protection, physical power-loss/disk-full evidence, or non-Unix staging hardening. A barrier failure after rename may leave new bytes published. Installer-root creation and activation/rollback multi-file transaction remain open.",
+      "dependency_owner": "T10 installer, T06 durability primitive; external review not performed",
+      "next_action": "Review exact patch and address transaction ordering/recovery before claiming crash-safe installation.",
+      "release_impact": "Unix staging no longer truncates the existing artifact directly or follows its final symlink; explicit activation approval remains separate."
+    },
+    {
+      "requirement": "Reject invalid existing rollback metadata before changing the selected release",
+      "implementation": "8881f5dc34a58b70c288d484b23cc27734e157c8 on michals-main; marker must be a readable regular file with a parseable ObjectId, or absent",
+      "evidence": "Original directory-marker regression returned an error after selecting the new release. Final validation rejects directories, malformed IDs and symlinks for first install and upgrade while preserving current pointer, marker/target data and event log. All 33 integration tests passed on Linux uid 1000, including pointer-swap and directory-permission failure preservation cases. Pinned Rust 1.95.0 locked offline build, rustfmt and Clippy all targets with warnings denied passed.",
+      "gap": "Does not solve errors after pointer publication while writing a new marker. Earlier-write reordering was not retained: without a journal it moves the crash window and can overwrite the older rollback slot. No crash-atomic transaction, concurrent-writer or power-loss guarantee.",
+      "dependency_owner": "T10 installer; T09 CLI recovery consumer; T06 durability contract review not sent",
+      "next_action": "Design a journal retaining old and proposed state, distinguish metadata recovery from activation authority, and test every mutation boundary before changing publication order.",
+      "release_impact": "Closes the reproduced invalid-metadata failure without introducing a new marker/pointer ordering."
+    },
+    {
+      "requirement": "Storage pressure must not delete user data, recovery evidence or live staging files based on filename and age",
+      "implementation": "On michals-main, remove the built-in recursive sweep from space reservation and housekeeping; preserve registered domain-specific callbacks, limits, errors and public API. Add isolated public regression; strengthen app-service preservation assertion and correct CLI housekeeping documentation.",
+      "evidence": "At base 5b02cda6b712fca7a3ee0f6eb40ab307b4e041dd, new public ensure_space regression failed with NotFound: a rejected impossible reservation deleted a user document named report.123-4.tmp. After removing the unowned sweep, all 111 mini-durable/mini-installer/mini-store unit and integration tests passed on Linux uid 1000. Targeted mini-app-service storage-status test passed. The regression also passed as uid 1000 in Docker with /tmp on a 4 MiB tmpfs (4194304 bytes available before the test, below the 8 MiB reserve), exercising critical-space housekeeping without filling the host disk. Pinned Rust 1.95.0, locked Cargo build, rustfmt, Clippy for durable/installer/store all targets with warnings denied, and diff whitespace check passed.",
+      "gap": "Unknown or abandoned temporary files now remain on disk; safe domain-specific reclamation requires proof of ownership/recovery status and writer coordination. Registered callbacks retain their existing contracts and need separate review. No physical disk-full, power-loss, Windows execution, full-workspace or release claim.",
+      "dependency_owner": "T10/T06 durability and recovery; T07 app-service consumer. No independent review or human assignment is implied.",
+      "next_action": "Review this narrow data-preservation fix; design ownership-aware temporary reclamation with T06 before restoring automatic deletion.",
+      "release_impact": "Closes reproduced data loss during failed reservations; may require deliberate recovery/cleanup of abandoned stages to regain disk space. Does not establish crash-safe installation."
+    }
+  ],
+  "current_review_handoffs": [
+    {
+      "pr": 373,
+      "finding": "Inventory paging bounds missing IDs, not transmitted IDs or work. A mostly synchronized peer can request every page again on each session and repeatedly hit the 120-second deadline before reaching a later missing object.",
+      "source": "crates/mini-sync/src/protocol.rs:472 at head 2873ca489fe646e48501060a5e551c58f18a7b21",
+      "minimal_resolution": "Add a bounded transmitted-ID/work budget plus resumable inventory cursor semantics; preserve progress across sessions rather than restarting from the first page.",
+      "dependency_owners": [
+        "T09 mini-sync integration",
+        "T03 transport",
+        "T06 storage/paging"
+      ],
+      "acceptance": "Large near-synchronized-store test proves per-session work stays bounded and a later missing ID is eventually reached across resumed sessions; test deadline and restart behavior.",
+      "handoff_status": "Not sent. No accountable T03 or T06 human is recorded. The current client counts only missing IDs toward its budget, so an already-held prefix can be retransmitted on every session. Agree the cursor persistence and compatibility contract with the transport and storage owners before changing the shared wire/store interface."
+    },
+    {
+      "pr": 373,
+      "finding": "service run scans/reconciles the blob quota before checking the service instance lock, so a duplicate start can block active workers before reporting that the service is already running.",
+      "source": "crates/mini-cli/src/service.rs:182 at head 2873ca489fe646e48501060a5e551c58f18a7b21",
+      "minimal_resolution": "Acquire the instance lock before quota reconciliation while preserving service stop/status serialization.",
+      "local_status": "On isolated checkout at PR base head 2873ca489fe646e48501060a5e551c58f18a7b21: the service-lock regression proves a duplicate start checks the lock before reading a deliberately corrupt quota index; the authenticated service integration test waits for owner persistence before Bob syncs; shell scripts are pinned to LF; tools/check_native_forge.py respects an existing CARGO_TARGET_DIR. The documented python3 tools/check_native_forge.py --release --offline path passed, including selected CLI acceptance tests, mini-forge/mini-sync suites, clippy, fmt and optimized mini-cli build. GitHub head checks were also all green when refreshed. Patch is local only, not committed or pushed.",
+      "dependency_owners": [
+        "T09 mini-cli",
+        "T06 durable store/quota"
+      ],
+      "acceptance": "Concurrent-start regression proves the second process exits promptly without holding the active quota lock or delaying peer ingress."
+    },
+    {
+      "pr": 373,
+      "finding": "Workspace snapshots count both directories and files against MAX_CHECKOUT_FILES, while checkout limits files; a valid checkout-sized tree can fail an unchanged commit.",
+      "source": "crates/mini-cli/src/repo.rs:193 at head 2873ca489fe646e48501060a5e551c58f18a7b21",
+      "minimal_resolution": "Give directories a separate bounded budget or make snapshot node limits cover every tree checkout accepts.",
+      "dependency_owners": [
+        "T09 mini-cli",
+        "T09 mini-forge contract"
+      ],
+      "acceptance": "Round-trip test commits an unchanged checkout near MAX_CHECKOUT_FILES across many directories and still rejects trees above the agreed node/file limits."
+    }
+  ],
+  "environment": {
+    "rust": "Rust/Cargo 1.95.0, rustfmt, Clippy, wasm32-wasip2, and Linux build libraries are isolated in the persistent mininet-dev:rust-1.95.0 Docker image",
+    "windows_prerequisite": "VS Code with the Microsoft Dev Containers extension and Docker Engine; no Visual Studio or host Rust installation",
+    "compiler_evidence": "Pinned rust:1.95.0-bookworm image digest is recorded in .devcontainer/Dockerfile; image build and Linux workspace test, fmt, and clippy gates passed The isolated image now includes MinGW/NASM and x86_64-pc-windows-gnu; CI-equivalent Windows-conditional Clippy/type-check passed for the seven Windows-facing crates. Cargo build outputs are keyed by local workspace-folder basename inside the persistent named volume to keep worktree fingerprints separate. PR #371 adjacent finding-reader regression also passed in Docker: mini-cli coordination_commands (2/2), mini-forge Clippy with warnings denied, and rustfmt check. Full mini-forge test suite passed (69 tests). PR #373 local checkout-directory bound: mini-cli repo workspace tests 7/7; mini-forge 85 tests; mini-cli library Clippy -D warnings; rustfmt and diff checks passed. A broader 4,000-object commit/checkout test was stopped after exceeding two minutes; the committed test covers the 4,000/200 snapshot shape without creating 4,000 signed objects. Current local PR #373 checkout-budget tests and review triage are on exact upstream base head 2873ca489fe646e48501060a5e551c58f18a7b21; PR #371 reader correction remains based on exact current PR head 826290fb62efe01ecc2f29fcdd9f32ac2b57e452.",
+    "dependency_access": "Cargo registry cache and Rust build outputs persist in named Docker volumes mininet-cargo-rust-1.95 and mininet-target-rust-1.95. Duplicate host Rust/MinGW toolchains and bootstrap files were removed after container validation.",
+    "docker": "User-authorized Docker Engine used with repository .devcontainer config and persistent mininet-dev:rust-1.95.0 image. Rust 1.95.0, rustfmt, Clippy, WASI target, Python 3, Git, and Linux build libraries are isolated in the image; Cargo and build outputs use named mininet-cargo-rust-1.95 and mininet-target-rust-1.95 volumes. The acceptance script now honors the image's CARGO_TARGET_DIR. Ephemeral test containers are removed with --rm; named dependency/build volumes and the image are intentionally persistent.",
+    "host_artifact_cleanup": "The local target/devtools Rust/MinGW installation and VS Code bootstrap task/script were removed. Other ignored target build trees remain; recursive removal of the repository-wide target directory was rejected by auto-review because it also contains unrelated PR 378 and Windows build artifacts. No cleanup bypass was attempted.",
+    "wsl": "wsl --list --verbose returned E_ACCESSDENIED; installed distributions and Linux operational testing are unverified",
+    "build_evidence": "VS Code task command powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/vscode-rust.ps1 passed on HEAD 857b35c9648b37477366572940bf4f0298c39aa4: cargo test --locked --target x86_64-pc-windows-gnu -p mini-selftest --test coverage (6 passed, 0 failed); cargo fmt --all -- --check, PowerShell syntax, tasks.json parsing, checkpoint JSON parsing, and git diff --check passed",
+    "historical_evidence": true
+  },
+  "claims": {
+    "production_ready": false,
+    "forge_canonical": "not established",
+    "go_live": "not established",
+    "real_value_activation": "not established",
+    "unique_human_governance": "not established"
+  },
+  "current_session": {
+    "date": "2026-11-29",
+    "branch": "michals-main",
+    "base": "5b02cda6b712fca7a3ee0f6eb40ab307b4e041dd",
+    "status": "Implemented and tested focused low-space data-preservation fix; pending checkpoint commit and authorized branch push.",
+    "change": "Remove automatic recursive deletion based solely on temporary filename and age; keep explicit registered reclaimers and low-space rejection.",
+    "evidence": "At base 5b02cda6b712fca7a3ee0f6eb40ab307b4e041dd, new public ensure_space regression failed with NotFound: a rejected impossible reservation deleted a user document named report.123-4.tmp. After removing the unowned sweep, all 111 mini-durable/mini-installer/mini-store unit and integration tests passed on Linux uid 1000. Targeted mini-app-service storage-status test passed. The regression also passed as uid 1000 in Docker with /tmp on a 4 MiB tmpfs (4194304 bytes available before the test, below the 8 MiB reserve), exercising critical-space housekeeping without filling the host disk. Pinned Rust 1.95.0, locked Cargo build, rustfmt, Clippy for durable/installer/store all targets with warnings denied, and diff whitespace check passed.",
+    "next_action": "Continue T09/T10 fault validation. T06 ownership-aware reclamation, installer transaction recovery, full workspace/target validation and independent review remain open.",
+    "goal_source": "goal-source.txt contains full PDF extraction",
+    "historical_record_warning": "Entries marked historical_evidence are the original handoff, not current acceptance. Prior tests apply only to their recorded revisions. This merge brings upstream Forge/Beta changes but targeted tests do not certify the whole workspace.",
+    "remaining_gates": "Full T09/T10 acceptance, independent reviews, target validation, canonical checkpoint and release approvals remain unfulfilled.",
+    "source_commit": "The commit containing this checkpoint; source digests below identify tested changes.",
+    "signing": "Signed commit was attempted and failed because no usable signing setup exists. CONTRIBUTING asks for signatures but no commit.gpgsign or signing key is configured; user authorized local commits and routine decisions. Checkpoints are explicitly unsigned, with no signing configuration or control disabled.",
+    "commits": {
+      "temporary_collision": "d5fa162271fb2d26180a1742037c7e7c0b1aae78",
+      "restore_validation": "781f0578f2d6bac4f667eecc52c7afae0b557d14",
+      "installer_integrity_and_log_flush": "2f7324fd9f65930d4ebaa8fd65cc85d9f67ba738",
+      "unix_atomic_artifact_staging": "8d956c0ee90981adac7e64dda0e5aa5b861300f7",
+      "rollback_metadata_validation": "8881f5dc34a58b70c288d484b23cc27734e157c8"
+    }
+  },
+  "source_digests": {
+    "crates/mini-durable/src/lib.rs": "83c99407fcd25d0b47b93f619a1ba83be84983a7090f66f04426c696cbacb2d6",
+    "crates/mini-durable/tests/temp_collision.rs": "aa735a952e0ecdfcc9935f96d8aaaf9777c71fec3f756c1274f7df023527641d",
+    "deploy/backup/state_archive.py": "4eb32b2395bef7e977e27f81c28127d675d29b2c6eab2de45688c08d17e6422c",
+    "deploy/backup/test_state_archive.py": "52a747335cb486426df5c4da41623c9c61a81553fe6f1a5bd64f1a4c477caeab",
+    "crates/mini-installer/src/lib.rs": "242f894bee6c66935113543824f096cea544d2114ac5c76755fdd951d23f05de",
+    "crates/mini-installer/tests/installer.rs": "222e9750b81717eb31e52d4909b338686e618762c3da732cd31db5eae7398090",
+    "crates/mini-installer/README.md": "1ee4d90a52a3fad5b77ea505383ba071aecc80fcec9a8f4117fcc2ddcf81db2b",
+    "crates/mini-installer/src/event_log.rs": "5f2e7d79fa2a9ac34ee7ef5d48edb1baa43b413301f6874309ef2f08b5e49488",
+    "crates/mini-installer/tests/event_log.rs": "567215d7dcb43a7fc88bf3bff8a7fb4c5d3253ce95f04f36990fce1f9fb7c773",
+    "Cargo.lock": "75dab44de82f86f0a0ae4f71f8a2f6458ec75d8b3d43241ff1c9e5f93c110e05",
+    "crates/mini-installer/Cargo.toml": "743b00b636d87bcecc478aefd0d43b0e497ae11d63693cf8db4af1aca7de5c43",
+    "crates/mini-durable/src/space.rs": "87c369a3a574b12deaa0ba637e426e602cddc13646bbda85f97d883953b41185",
+    "crates/mini-durable/tests/space_preservation.rs": "fb5a37287a4e6fbea891ad3de71a05adcaa1a206c50a7cfdc23f613becb42c11",
+    "crates/mini-app-service/src/tests/beta_wallet_tests.rs": "f982976d8c702f1c827d14823735298010686d96e7cb7d30a14beafc5b156959",
+    "crates/mini-cli/src/storage.rs": "3fca78c6f947462d5075f193ea6b25f4ae7dad26264d8fbd10f431a7e271f586"
+  },
+  "validation_environment": {
+    "image": "rust:1.95.0-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1",
+    "host_test_uid": 1000,
+    "dependency_policy": "Merged lockfile retained; --locked builds with verified TLS and host CA bundle.",
+    "installer_test_binaries": {
+      "event_log-c7376691c75b9409": "76f3277d2b15f3f61e3e04c9ea3b80e6c1a26c4e4cd07de264eecf48f7f79171",
+      "installer-278b8cf27d1425b1": "5468e01be2646087afa1e523cf6312114d4bdf5f680dac241d664bacb5190639",
+      "cross_process_reconstruction-640e0c1efcb9980b": "06415df921e828f36631f15665310b6c3cc0d05ec57aec8ae25c9e8a3808d61c"
+    },
+    "space_preservation_binary_sha256": "cb396cbf15c894aea88ab04546666bac13a9335c9dc5be63fdcb7c69ba5a8635",
+    "space_preservation_test_log_sha256": "8cddc3a5c553c7961d4afed3355557ae7e808fd48617560f4285bf5189055749"
+  },
+  "upstream_snapshot": {
+    "main": "717acae41a1f95c0c24d2b9296aeba456bc5edcc",
+    "pr_433": "confirmed merged at head 4a55798c02c0cc7a3b81084c848fcb4e3e1d0360",
+    "open_pr": {
+      "number": 437,
+      "head": "56decf494ed0f5ff6a6e4aaa5fb4ea92709aaeec",
+      "scope": "Forge link handling; changed-file list has no mini-installer files"
+    },
+    "push_check": "Actual integration push verified at 5b02cda6b712fca7a3ee0f6eb40ab307b4e041dd on origin/michals-main; main remains 717acae41a1f95c0c24d2b9296aeba456bc5edcc. Open PR list still contains only #437; its Forge-link work does not overlap this patch.",
+    "observed_on": "2026-11-29"
+  },
+  "merge_validation": {
+    "parents": [
+      "3be0df270b8422e98242318bbfe5cc31d76a5259",
+      "717acae41a1f95c0c24d2b9296aeba456bc5edcc"
+    ],
+    "code_index_tree_before_checkpoint_update": "9d3f1fc306037f42eeec28f482362f676034313c",
+    "scope": "Linux conflict resolution and directly affected durability, installer and storage crates only; no Windows execution, full workspace suite, independent review or release claim.",
+    "tests_passed": 112,
+    "log_sha256": "a23929559ec8cc9c91eb43c3cd032c6cdf0b78853528ac931eb6e8f024d2e683"
+  },
+  "space_cleanup_handoff": {
+    "status": "Ready for T06/T07 review; not sent as an issue, PR or message.",
+    "observed_revision": "5b02cda6b712fca7a3ee0f6eb40ab307b4e041dd",
+    "reproduction": "Run cargo test --locked -p mini-durable --test space_preservation with the new regression and the pre-fix space.rs. The impossible reservation returns StorageFull after deleting the aged user document. Use isolated fixtures only.",
+    "expected_contract": "A failed capacity check must preserve user data and live/recovery stages. Age and filename are insufficient proof of abandonment.",
+    "provider": "T06 mini-durable / T10 durability",
+    "consumers": "T09 mini-cli, T07 mini-app-service, T10 mini-installer and other durable writers",
+    "proposed_fix": "No unowned default sweep; retain domain-specific callbacks. Any future garbage collector must coordinate with writers and distinguish discarded stages from recovery state.",
+    "acceptance": "At base 5b02cda6b712fca7a3ee0f6eb40ab307b4e041dd, new public ensure_space regression failed with NotFound: a rejected impossible reservation deleted a user document named report.123-4.tmp. After removing the unowned sweep, all 111 mini-durable/mini-installer/mini-store unit and integration tests passed on Linux uid 1000. Targeted mini-app-service storage-status test passed. The regression also passed as uid 1000 in Docker with /tmp on a 4 MiB tmpfs (4194304 bytes available before the test, below the 8 MiB reserve), exercising critical-space housekeeping without filling the host disk. Pinned Rust 1.95.0, locked Cargo build, rustfmt, Clippy for durable/installer/store all targets with warnings denied, and diff whitespace check passed.",
+    "remaining_gap": "Unknown or abandoned temporary files now remain on disk; safe domain-specific reclamation requires proof of ownership/recovery status and writer coordination. Registered callbacks retain their existing contracts and need separate review. No physical disk-full, power-loss, Windows execution, full-workspace or release claim."
+  }
+}

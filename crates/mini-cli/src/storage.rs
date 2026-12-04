@@ -1,8 +1,9 @@
 //! Automatic storage housekeeping. Runs at the start of every command (one
 //! cheap free-space query) so ordinary users never manage disk space by hand:
 //! when the volume holding the node home runs low, regenerable data is dropped
-//! (expired seed leases, the rebuildable inventory-verification cache,
-//! interrupted-write temporaries) and a plain-language warning goes to stderr.
+//! (expired seed leases and the rebuildable inventory-verification cache)
+//! and a plain-language warning goes to stderr. Unknown temporary-looking
+//! files are retained; their names and age do not establish safe deletion.
 //! Receipts, keys, journals and anything append-only are never touched.
 use mini_durable::space::{self, SpaceLevel};
 use std::path::Path;

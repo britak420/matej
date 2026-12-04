@@ -115,11 +115,13 @@ pub fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // *before* touching anything, so a full disk never leaves partial state.
     space::ensure_space(path, bytes.len() as u64)?;
     let temp = temporary_path(path)?;
+    // Only clean up a temporary file successfully created by this attempt.
+    // A collision may contain recovery data from a previous process.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
     let result = (|| {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
