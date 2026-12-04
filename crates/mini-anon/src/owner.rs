@@ -228,22 +228,31 @@ impl OnlineSigner {
         self.publisher.did()
     }
 
-    /// Whether `self` is at least as recent as `other` for the same persona:
-    /// a longer root history, or the same root history with the same
-    /// publisher at an equal or longer key history. Used to refuse a replayed
-    /// older signer file (it could resurrect a revoked publisher).
+    /// Whether `self` is a verifiable *continuation* of the signer already
+    /// trusted. Length alone is not freshness: restoring an old offline root
+    /// backup can produce a valid but divergent KEL with MORE events, including
+    /// a delegate that the current root history has already revoked.
+    ///
+    /// The new root history must contain the entire previous history as an
+    /// exact event prefix. When root history is unchanged, publisher history
+    /// must likewise extend the currently trusted publisher, never fork.
     fn at_least_as_recent_as(&self, other: &OnlineSigner) -> bool {
-        if self.persona != other.persona {
+        if self.persona != other.persona
+            || !self.root_kel.events().starts_with(other.root_kel.events())
+        {
             return false;
         }
-        match self.root_kel.len().cmp(&other.root_kel.len()) {
-            std::cmp::Ordering::Greater => true,
-            std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => {
-                self.publisher.did() == other.publisher.did()
-                    && self.publisher.kel().len() >= other.publisher.kel().len()
-            }
+        if self.root_kel.len() > other.root_kel.len() {
+            // SignerSecrets::restore already verified that the candidate's
+            // publisher is delegated by this newer, internally valid root.
+            return true;
         }
+        self.publisher.did() == other.publisher.did()
+            && self
+                .publisher
+                .kel()
+                .events()
+                .starts_with(other.publisher.kel().events())
     }
 
     fn seq_path(&self, network_id: &[u8; 32]) -> PathBuf {
@@ -597,6 +606,48 @@ mod tests {
             .manifest
             .verify_object(&old, &root_kel, &back.publisher_kel)
             .is_ok());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_longer_but_forked_root_history_cannot_replace_the_trusted_signer() {
+        let d = dir("forked-root");
+        let root_path = d.join("cold/root.secret");
+        let signer_path = d.join("hot/signer.secret");
+        let backup_path = d.join("backup/root.secret");
+        let root = RootCustody::create(&root_path).unwrap();
+        root.export_signer(&signer_path).unwrap();
+        mini_durable::create_dir_all(backup_path.parent().unwrap()).unwrap();
+        std::fs::copy(&root_path, &backup_path).unwrap();
+
+        // Establish a trusted branch of the persona's root key history.
+        root.replace_publisher().unwrap();
+        root.export_signer(&signer_path).unwrap();
+        let slot = SignerSlot::open(&signer_path).unwrap();
+        let trusted = slot.current();
+        let trusted_publisher = trusted.publisher_did();
+        let trusted_history = trusted.root_kel.clone();
+        drop(trusted);
+
+        // Independently restore a pre-rotation root backup and create a
+        // different, longer *valid* history from the same DID. Event count
+        // must never outrank previously authenticated revocation evidence.
+        let restored = RootCustody::open(&backup_path).unwrap();
+        restored.replace_publisher().unwrap();
+        restored.replace_publisher().unwrap();
+        restored.export_signer(&signer_path).unwrap();
+        let forked = OnlineSigner::open(&signer_path).unwrap();
+        assert_eq!(forked.persona(), slot.persona());
+        assert!(forked.root_kel.len() > trusted_history.len());
+        assert!(!forked.root_kel.events().starts_with(trusted_history.events()));
+        assert_eq!(slot.reload_if_changed().unwrap_err(), AnonError::Rollback);
+        assert_eq!(slot.current().publisher_did(), trusted_publisher);
+
+        // A genuine extension of the *trusted* history still adopts normally.
+        root.replace_publisher().unwrap();
+        root.export_signer(&signer_path).unwrap();
+        assert_eq!(slot.reload_if_changed().unwrap(), SignerReload::Adopted);
+        assert_ne!(slot.current().publisher_did(), trusted_publisher);
         std::fs::remove_dir_all(d).unwrap();
     }
 
