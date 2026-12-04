@@ -639,7 +639,10 @@ mod tests {
         let forked = OnlineSigner::open(&signer_path).unwrap();
         assert_eq!(forked.persona(), slot.persona());
         assert!(forked.root_kel.len() > trusted_history.len());
-        assert!(!forked.root_kel.events().starts_with(trusted_history.events()));
+        assert!(!forked
+            .root_kel
+            .events()
+            .starts_with(trusted_history.events()));
         assert_eq!(slot.reload_if_changed().unwrap_err(), AnonError::Rollback);
         assert_eq!(slot.current().publisher_did(), trusted_publisher);
 
