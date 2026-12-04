@@ -170,7 +170,12 @@ impl PublicationStore {
     /// Withdraw an object: tombstone it and remove its bytes. Idempotent.
     pub fn withdraw(&self, id: &ObjectId) -> Result<()> {
         let path = self.object_path(id)?;
-        self.append(false, id)?;
+        // A crash after journaling but before the request file is removed
+        // causes a retry. The tombstone is durable already, so don't grow
+        // the approval log on every retry of the same withdrawal.
+        if !self.withdrawn()?.contains(id.as_str()) {
+            self.append(false, id)?;
+        }
         match mini_durable::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -285,7 +290,13 @@ mod tests {
         store.approve(&a).unwrap();
         store.approve(&b).unwrap();
         store.withdraw(a.id()).unwrap();
-        store.withdraw(a.id()).unwrap(); // idempotent
+        let first_tombstone = std::fs::read(d.join("approvals.log")).unwrap();
+        store.withdraw(a.id()).unwrap(); // idempotent, including on disk
+        assert_eq!(
+            std::fs::read(d.join("approvals.log")).unwrap(),
+            first_tombstone,
+            "a repeated request must not append an unlimited number of tombstones"
+        );
         assert_eq!(store.approved_ids().unwrap(), vec![b.id().clone()]);
         assert!(!d.join("objects").join(a.id().as_str()).exists());
         // Re-approving the identical object is refused, before and after a restart.

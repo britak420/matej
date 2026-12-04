@@ -320,7 +320,7 @@ impl<C: AnonymousConnector> AnonNode<C> {
 
     /// Serialise one maintenance step (refresh, withdrawal). Hold it across the
     /// whole read-decide-publish sequence.
-    pub fn lock_maintenance(&self) -> MutexGuard<'_, ()> {
+    pub(crate) fn lock_maintenance(&self) -> MutexGuard<'_, ()> {
         self.maintenance.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -403,7 +403,13 @@ impl<C: AnonymousConnector> AnonNode<C> {
                     .map_err(AnonError::from)
             });
         if persona_fresh.is_ok() {
-            self.persist_kel(&persona_kel)?;
+            // The newer authenticated history may revoke an already cached
+            // contact. If it cannot be committed, continuing to serve the old
+            // contact would use authority we now know is stale.
+            if let Err(e) = self.persist_kel(&persona_kel) {
+                self.stop_all();
+                return Err(e);
+            }
         }
         let delegate_fresh = delegate_kel
             .verify()
@@ -416,7 +422,10 @@ impl<C: AnonymousConnector> AnonNode<C> {
                     .map_err(AnonError::from)
             });
         if delegate_fresh.is_ok() {
-            self.persist_kel(&delegate_kel)?;
+            if let Err(e) = self.persist_kel(&delegate_kel) {
+                self.stop_all();
+                return Err(e);
+            }
         }
         for contact in inner.contacts.values_mut() {
             if persona_fresh.is_ok()
@@ -445,12 +454,18 @@ impl<C: AnonymousConnector> AnonNode<C> {
             Ok(v) => v,
             Err(e) => {
                 if e == AnonError::SequenceConflict {
-                    pins.save(&self.pins_path)?;
+                    if let Err(persist_error) = pins.save(&self.pins_path) {
+                        self.stop_all();
+                        return Err(persist_error);
+                    }
                 }
                 return Err(e);
             }
         };
-        pins.save(&self.pins_path)?;
+        if let Err(e) = pins.save(&self.pins_path) {
+            self.stop_all();
+            return Err(e);
+        }
         let key = PersonaLabel::from_did(verified.persona())?.hostname();
         let retired = contacts
             .get(&key)
@@ -1403,6 +1418,36 @@ mod tests {
             node.add_contact(&old).is_err(),
             "a stale history must not pass again after a restart"
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn authenticated_revocation_with_failed_key_history_persistence_stops_the_node() {
+        let (mut persona, delegate) = rotating_persona();
+        let initial = issue(&persona, &delegate, ServiceRole::PublicRead, 8);
+        let d = dir("revocation-write-failure");
+        let dials = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let node = AnonNode::new(NET, d.clone(), Never(dials.clone()), clock).unwrap();
+        node.set_profile(NetworkProfile::AnonymousOnly);
+        node.add_contact(&initial).unwrap();
+        assert_eq!(node.contact_count(), 1);
+
+        // A verified, newer persona history now revokes the old delegate.
+        // Simulate local persistence failure with a non-directory in the KEL
+        // store's path: this does not depend on running CI as root/nonroot.
+        persona.revoke_device(&delegate.did()).unwrap();
+        let revoking = issue(&persona, &delegate, ServiceRole::PublicRead, 9);
+        let kels = d.join("kels");
+        std::fs::remove_dir_all(&kels).unwrap();
+        std::fs::write(&kels, b"blocked").unwrap();
+        let err = node.add_contact(&revoking).unwrap_err();
+        assert!(matches!(err, AnonError::Io(_)), "{err}");
+        // No old cached contact may remain reachable after we have verified
+        // a revocation that cannot yet be made durable.
+        assert!(node.is_stopped());
+        assert!(node.public_host().current(clock).is_none());
+        assert_eq!(dials.load(Ordering::SeqCst), 0);
+        drop(node);
         std::fs::remove_dir_all(d).unwrap();
     }
 

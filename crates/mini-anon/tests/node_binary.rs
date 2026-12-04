@@ -116,7 +116,7 @@ fn login(child: &mut Child) -> Session {
         } else if let Some((k, v)) = line
             .trim()
             .split_once(": ")
-            .filter(|(k, _)| ["persona", "post", "locator"].contains(k))
+            .filter(|(k, _)| ["persona", "post", "locator", "tor"].contains(k))
         {
             info.push((k.to_string(), v.to_string()));
         } else {
@@ -933,6 +933,16 @@ fn egress_violations(log: &str) -> Vec<String> {
         let is_addressed = ["connect(", "bind(", "sendto(", "sendmsg(", "accept("]
             .iter()
             .any(|c| l.contains(c));
+        // A TCP connect to a loopback resolver is not harmless: the local
+        // resolver can forward DNS outside the process. The existing UDP and
+        // AF_UNIX checks do not cover DNS-over-TCP on localhost.
+        if (l.contains("connect(") || l.contains("sendto(") || l.contains("sendmsg("))
+            && (l.contains("AF_INET") || l.contains("AF_INET6"))
+            && (l.contains("sin_port=htons(53)") || l.contains("sin6_port=htons(53)"))
+        {
+            bad.push(l.to_string());
+            continue;
+        }
         if is_addressed && (l.contains("AF_INET") || l.contains("AF_INET6")) && !loopback(l) {
             // `accept` and `sendto` on a connected socket carry no address.
             if !l.contains("sin_addr") && !l.contains("sin6_addr") {
@@ -990,6 +1000,33 @@ fn spawn_traced(s: &Setup, log: &std::path::Path, extra: &[&str]) -> Child {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap()
+}
+
+#[test]
+fn the_egress_checker_refuses_local_resolver_and_remote_socket_traces_without_strace() {
+    // This parser-level control must run on CI hosts even when strace, nc,
+    // Tor and network access are not installed.
+    let allowed = [
+        r#"bind(3, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("127.0.0.1")}, 16) = 0"#,
+        r#"connect(4, {sa_family=AF_INET, sin_port=htons(9050), sin_addr=inet_addr("127.0.0.1")}, 16) = 0"#,
+        "accept(3, NULL, NULL) = 4",
+    ]
+    .join("\n");
+    assert!(egress_violations(&allowed).is_empty(), "{allowed}");
+
+    for violation in [
+        r#"connect(4, {sa_family=AF_INET, sin_port=htons(80), sin_addr=inet_addr("192.0.2.1")}, 16) = -1"#,
+        r#"connect(4, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.1")}, 16) = 0"#,
+        r#"connect(4, {sa_family=AF_INET6, sin6_port=htons(53), inet_pton(AF_INET6, "::1", &sin6_addr)}, 28) = 0"#,
+        r#"connect(4, {sa_family=AF_UNIX, sun_path="/run/systemd/resolve/io.systemd.Resolve"}, 110) = 0"#,
+        "socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE) = 4",
+        "socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, IPPROTO_UDP) = 4",
+    ] {
+        assert!(
+            !egress_violations(violation).is_empty(),
+            "a disallowed trace must not be silently accepted: {violation}"
+        );
+    }
 }
 
 #[test]
@@ -1250,4 +1287,301 @@ fn a_running_node_withdraws_an_object_on_request_without_a_restart() {
     assert!((s2.command)("op=stop").contains("\"stopped\":true"));
     assert!(wait_exit(&mut again).success());
     let _ = std::fs::remove_dir_all(&a.dir);
+}
+
+#[test]
+fn a_running_node_adopts_a_replaced_publisher_and_refuses_a_replayed_signer_file() {
+    let _serial = serial();
+    let host = mini_anon::OnionV3Endpoint::from_public_key([4; 32], 80)
+        .unwrap()
+        .hostname();
+    let script = format!(
+        "#!/bin/sh\nd=$(dirname \"$2\")\nmkdir -p \"$d/hidden-service\"\necho '{host}' > \"$d/hidden-service/hostname\"\nexec sleep 60\n"
+    );
+    let a = setup("hot-recover", &script);
+    let (root, signer) = (
+        a.dir.join("cold/root.secret"),
+        a.dir.join("hot/signer.secret"),
+    );
+    owner_tool(&[
+        "create",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    let old_signer_file = std::fs::read(&signer).unwrap();
+    let locator = a.dir.join("locator.bin");
+    let mut node = spawn(
+        &a,
+        &[
+            "--enable-anonymous",
+            "--signer",
+            signer.to_str().unwrap(),
+            "--post",
+            "hello",
+            "--write-locator",
+            locator.to_str().unwrap(),
+        ],
+    );
+    let session = login(&mut node);
+    let delegate_of = || {
+        let bytes = std::fs::read(&locator).unwrap();
+        let bundle = mini_anon::LocatorBundle::from_bytes(&bytes).unwrap();
+        mini_anon::locator::ServiceLocatorV1::from_bytes(&bundle.locator)
+            .unwrap()
+            .delegate
+    };
+    let first = delegate_of();
+
+    // The operator replaces the publisher offline and rewrites the signer file
+    // in place. The running node adopts it and renews the locator at once.
+    owner_tool(&[
+        "replace-publisher",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    let started = std::time::Instant::now();
+    while delegate_of() == first && started.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let second = delegate_of();
+    assert_ne!(
+        second, first,
+        "the locator was not re-signed by the new publisher"
+    );
+    assert!((session.command)("op=status").contains("profile=anonymous-only"));
+
+    // Replaying the old (revoked-publisher) file must not bring it back.
+    std::fs::write(&signer, &old_signer_file).unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(delegate_of(), second, "a replayed signer file was adopted");
+    assert!((session.command)("op=status").contains("profile=anonymous-only"));
+    assert!((session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut node).success());
+    let err = stderr_of(&mut node);
+    assert!(err.contains("adopted a replaced signer"), "{err}");
+    assert!(err.contains("signer file refused"), "{err}");
+    let _ = std::fs::remove_dir_all(&a.dir);
+}
+
+#[test]
+fn the_node_waits_for_tor_to_report_bootstrap_and_a_stalled_bootstrap_is_a_bounded_error() {
+    let _serial = serial();
+    // Bootstraps after a delay: the node must not announce a usable profile
+    // (nor print its launch URL) before Tor says 100%.
+    let slow = "#!/bin/sh\nlog=\"$(dirname \"$2\")/tor.log\"\n\
+                echo 'Dec 03 10:00:01.000 [notice] Bootstrapped 10% (conn): Connecting' >> \"$log\"\n\
+                sleep 2\n\
+                echo 'Dec 03 10:00:03.000 [notice] Bootstrapped 100% (done): Done' >> \"$log\"\n\
+                exec sleep 60\n";
+    let s = setup("bootstrap-ok", slow);
+    let started = std::time::Instant::now();
+    let mut child = spawn(&s, &["--enable-anonymous", "--require-bootstrap"]);
+    let session = login(&mut child);
+    assert!(
+        started.elapsed() >= Duration::from_millis(1800),
+        "the node announced itself before Tor bootstrapped ({:?})",
+        started.elapsed()
+    );
+    assert!(session
+        .info
+        .iter()
+        .any(|(k, v)| k == "tor" && v == "bootstrapped"));
+    assert!((session.command)("op=status").contains("profile=anonymous-only"));
+    assert!((session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut child).success());
+    let _ = std::fs::remove_dir_all(&s.dir);
+
+    // Never gets past 50%: a bounded error that says where it stalled, and no
+    // surviving Tor.
+    let pid_file = std::env::temp_dir().join(format!("mini-anon-stall-pid-{}", std::process::id()));
+    let stall = format!(
+        "#!/bin/sh\necho $$ > '{}'\nlog=\"$(dirname \"$2\")/tor.log\"\n\
+         echo '[notice] Bootstrapped 50% (loading_descriptors): Loading' >> \"$log\"\nexec sleep 60\n",
+        pid_file.display()
+    );
+    let s = setup("bootstrap-stall", &stall);
+    let mut child = spawn(
+        &s,
+        &[
+            "--enable-anonymous",
+            "--require-bootstrap",
+            "--tor-bootstrap-timeout-ms",
+            "1500",
+        ],
+    );
+    let status = wait_exit(&mut child);
+    assert!(!status.success());
+    let err = stderr_of(&mut child);
+    assert!(err.contains("stalled at 50%"), "{err}");
+    let pid: u32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    for _ in 0..50 {
+        if !alive(pid) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !alive(pid),
+        "a Tor that never bootstrapped must not be left running"
+    );
+    let _ = std::fs::remove_dir_all(&s.dir);
+
+    // Without the flag nothing changes: no log is needed.
+    let s = setup("bootstrap-off", "#!/bin/sh\nexec sleep 60\n");
+    let mut child = spawn(&s, &["--enable-anonymous"]);
+    let session = login(&mut child);
+    assert!(session.info.iter().all(|(k, _)| k != "tor"));
+    assert!((session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut child).success());
+    let _ = std::fs::remove_dir_all(&s.dir);
+}
+
+// ---------------------------------------------------------------------------
+// Real-network rehearsal: two nodes, two real Tor clients, one onion service.
+//
+// Run by a person on a machine that has a `tor` binary and outbound access to
+// the Tor network; it is `#[ignore]`d and also skips itself unless
+// `MININET_REAL_TOR_BIN` names the binary:
+//
+//   MININET_REAL_TOR_BIN=/usr/bin/tor \
+//     cargo test -p mini-anon --test node_binary real_tor -- --ignored --nocapture
+//
+// It checks what the stand-in tests cannot: that Tor really bootstraps (the
+// node waits for `Bootstrapped 100%`), that the hosted onion service becomes
+// reachable, and that a second node reads a signed post across the real
+// network and verifies it. Descriptor propagation can take minutes, so the read
+// is retried for up to ten. It makes no claim about anonymity: it is a
+// functional rehearsal, not a measurement.
+// ---------------------------------------------------------------------------
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[test]
+#[ignore = "needs a real tor binary and network access: set MININET_REAL_TOR_BIN"]
+fn real_tor_two_nodes_publish_and_read_across_the_actual_network() {
+    let Some(tor) = std::env::var_os("MININET_REAL_TOR_BIN").map(PathBuf::from) else {
+        eprintln!("skipped: set MININET_REAL_TOR_BIN to a tor executable");
+        return;
+    };
+    let _serial = serial();
+    let digest = mini_crypto::HashAlgorithm::Blake3.digest(&std::fs::read(&tor).unwrap());
+    let digest: [u8; 32] = digest.as_slice().try_into().unwrap();
+    let mk = |name: &str| {
+        let dir =
+            std::env::temp_dir().join(format!("mini-anon-real-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Setup {
+            dir,
+            tor: tor.clone(),
+            digest,
+            // Never used for a real run; kept only so the struct is complete.
+            socks: TcpListener::bind("127.0.0.1:0").unwrap(),
+        }
+    };
+    let (a, b) = (mk("publisher"), mk("reader"));
+    let (root, signer) = (
+        a.dir.join("cold/root.secret"),
+        a.dir.join("hot/signer.secret"),
+    );
+    owner_tool(&[
+        "create",
+        "--root",
+        root.to_str().unwrap(),
+        "--signer",
+        signer.to_str().unwrap(),
+    ]);
+    let locator = a.dir.join("locator.bin");
+    let slow = [
+        "--require-bootstrap",
+        "--tor-bootstrap-timeout-ms",
+        "300000",
+        "--tor-ready-timeout-ms",
+        "180000",
+    ];
+
+    let t0 = std::time::Instant::now();
+    let mut publisher = spawn_with_socks(
+        &a,
+        free_port(),
+        &[
+            &slow[..],
+            &[
+                "--enable-anonymous",
+                "--signer",
+                signer.to_str().unwrap(),
+                "--post",
+                "hello across the real network",
+                "--write-locator",
+                locator.to_str().unwrap(),
+            ],
+        ]
+        .concat(),
+    );
+    let pub_session = login(&mut publisher);
+    eprintln!(
+        "publisher bootstrapped and signed a locator after {:?}",
+        t0.elapsed()
+    );
+    assert!(pub_session
+        .info
+        .iter()
+        .any(|(k, v)| k == "tor" && v == "bootstrapped"));
+    let post_link = pub_session
+        .info
+        .iter()
+        .find(|(k, _)| k == "post")
+        .unwrap()
+        .1
+        .clone();
+
+    let mut reader = spawn_with_socks(
+        &b,
+        free_port(),
+        &[
+            &slow[..],
+            &["--enable-anonymous", "--contact", locator.to_str().unwrap()],
+        ]
+        .concat(),
+    );
+    let rd = login(&mut reader);
+    eprintln!("reader bootstrapped after {:?}", t0.elapsed());
+
+    // The onion service must publish its descriptor before it can be reached.
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let mut last = String::new();
+    let mut ok = false;
+    while std::time::Instant::now() < deadline {
+        last = (rd.command)(&format!("op=read&link={}", encode_component(&post_link)));
+        if last.starts_with("HTTP/1.1 200") && last.contains("hello across the real network") {
+            ok = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(10));
+    }
+    eprintln!("first successful read after {:?}", t0.elapsed());
+    assert!((rd.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut reader).success());
+    assert!((pub_session.command)("op=stop").contains("\"stopped\":true"));
+    assert!(wait_exit(&mut publisher).success());
+    assert!(
+        ok,
+        "the post was not readable over the real network in 10 minutes: {last}"
+    );
+    let _ = std::fs::remove_dir_all(&a.dir);
+    let _ = std::fs::remove_dir_all(&b.dir);
 }

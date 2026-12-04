@@ -111,9 +111,9 @@ fn check<T>(
         let t = Instant::now();
         if let Some(v) = decode(&m) {
             accepted += 1;
-            if let Some(re) = encode(&v) {
-                assert_eq!(re, m, "{name}: an accepted mutant is not in canonical form");
-            }
+            let re = encode(&v)
+                .unwrap_or_else(|| panic!("{name}: an accepted mutant cannot be re-encoded"));
+            assert_eq!(re, m, "{name}: an accepted mutant is not in canonical form");
         }
         assert!(
             t.elapsed() < Duration::from_secs(2),

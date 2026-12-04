@@ -36,7 +36,7 @@ use mini_anon::adapter::{serve_loopback, Adapter};
 use mini_anon::maintenance::{
     apply_withdrawals, refresh_approved, renew_locator, withdrawal_dir, RENEW_INTERVAL,
 };
-use mini_anon::owner::{OnlineSigner, OwnerAuthority, PublicPostRequest};
+use mini_anon::owner::{OwnerAuthority, PublicPostRequest, SignerReload, SignerSlot};
 use mini_anon::publication::PublicationStore;
 use mini_anon::RetirementBundle;
 use mini_anon::VerifiedInbox;
@@ -80,6 +80,9 @@ struct Args {
     inbox: Option<PathBuf>,
     enable_anonymous: bool,
     ready_timeout: Duration,
+    /// Wait for Tor's own `Bootstrapped 100%` before treating it as ready.
+    require_bootstrap: bool,
+    bootstrap_timeout: Duration,
     /// The publisher-only signer file, if this process may sign posts and a
     /// locator. Without it the node holds no keys.
     signer: Option<PathBuf>,
@@ -130,6 +133,17 @@ fn wait_hostname(path: &std::path::Path, timeout: Duration) -> Result<String, St
     }
 }
 
+/// Read the retirement proofs this node offers to readers.
+fn load_served(paths: &[PathBuf]) -> Result<Vec<RetirementBundle>, String> {
+    paths
+        .iter()
+        .map(|path| {
+            let bytes = read_public_file(path, MAX_RETIREMENT_BUNDLE_BYTES)?;
+            RetirementBundle::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .collect()
+}
+
 fn parse(args: &[String]) -> Result<Args, String> {
     let (mut state_dir, mut tor_bin, mut tor_blake3, mut network_id) = (None, None, None, None);
     let (mut socks, mut service, mut ui) = (None, None, None);
@@ -137,6 +151,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
     let mut inbox = None;
     let mut enable = false;
     let mut ready_ms = 60_000u64;
+    let (mut require_bootstrap, mut bootstrap_ms) = (false, 180_000u64);
     let (mut signer, mut posts, mut write_locator) = (None, Vec::new(), None);
     let (mut withdraw, mut retirements) = (Vec::new(), Vec::new());
     let mut serve_retirements = Vec::new();
@@ -159,6 +174,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 ready_ms = value()?.parse::<u64>().map_err(|e| e.to_string())?
             }
             "--enable-anonymous" => enable = true,
+            "--require-bootstrap" => require_bootstrap = true,
+            "--tor-bootstrap-timeout-ms" => {
+                bootstrap_ms = value()?.parse::<u64>().map_err(|e| e.to_string())?
+            }
             "--signer" => signer = Some(absolute(&value()?)?),
             "--withdraw" => withdraw.push(value()?),
             "--retirement" => retirements.push(PathBuf::from(value()?)),
@@ -192,6 +211,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
         inbox,
         enable_anonymous: enable,
         ready_timeout: Duration::from_millis(ready_ms),
+        require_bootstrap,
+        bootstrap_timeout: Duration::from_millis(bootstrap_ms),
         signer,
         posts,
         withdraw,
@@ -303,20 +324,17 @@ fn run(args: Args) -> Result<(), String> {
         let id = mini_anon::ObjectId::parse(id).map_err(|e| format!("--withdraw {id}: {e}"))?;
         store.withdraw(&id).map_err(|e| e.to_string())?;
     }
-    // Retirement proofs offered to readers, read once at start.
-    let mut served_retirements = Vec::new();
-    for path in &args.serve_retirements {
-        let bytes = read_public_file(path, MAX_RETIREMENT_BUNDLE_BYTES)?;
-        served_retirements.push(
-            RetirementBundle::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?,
-        );
-    }
-    let served_retirements = Arc::new(served_retirements);
+    // Retirement proofs offered to readers: read at start, and again whenever
+    // the node renews (so a freshly issued endorsement is picked up without a
+    // restart).
+    let served_retirements = Arc::new(load_served(&args.serve_retirements)?);
     // The signer is the only place keys exist in this process, and only the
     // publisher's. It is used by the two steps below and nothing else; the
     // node and the browser adapter never see it.
     let signer = match &args.signer {
-        Some(path) => Some(OnlineSigner::open(path).map_err(|e| format!("signer: {e}"))?),
+        Some(path) => Some(Arc::new(
+            SignerSlot::open(path).map_err(|e| format!("signer: {e}"))?,
+        )),
         None => None,
     };
     if let Some(signer) = &signer {
@@ -396,6 +414,19 @@ fn run(args: Args) -> Result<(), String> {
             .map_err(|_| "tor handle poisoned".to_string())?
             .wait_ready(args.ready_timeout)
             .map_err(|e| format!("tor is not usable: {e}"))?;
+        // A listening SOCKS port only shows Tor started. With
+        // `--require-bootstrap` the node also waits for Tor to report that it
+        // has bootstrapped, so "anonymous-only" is not announced before the
+        // network is usable. (A hosted onion service being *reachable* is only
+        // shown by a remote read; see the real-Tor rehearsal test.)
+        if args.require_bootstrap {
+            process
+                .lock()
+                .map_err(|_| "tor handle poisoned".to_string())?
+                .wait_bootstrapped(args.bootstrap_timeout)
+                .map_err(|e| format!("tor is not ready: {e}"))?;
+            println!("tor: bootstrapped");
+        }
         // The onion address is whatever Tor created: read it from the helper,
         // never from the command line, then let the owner's authority sign a
         // locator for it.
@@ -408,7 +439,7 @@ fn run(args: Args) -> Result<(), String> {
                 .map_err(|e| format!("tor produced an unusable onion address: {e}"))?;
             let now = now_ms();
             let bundle = renew_locator(
-                authority,
+                authority.as_ref(),
                 args.network_id,
                 endpoint.clone(),
                 path,
@@ -518,7 +549,8 @@ fn run(args: Args) -> Result<(), String> {
                 failure.clone(),
                 store.clone(),
             );
-            let served_retirements = served_retirements.clone();
+            let served_paths = args.serve_retirements.clone();
+            let signer = signer.clone();
             let (network_id, locator_path, endpoint) = (
                 args.network_id,
                 args.write_locator.clone(),
@@ -531,24 +563,55 @@ fn run(args: Args) -> Result<(), String> {
                 // unrenewed. A clock that moves backwards renews at once.
                 let interval_ms = RENEW_INTERVAL.as_millis() as u64;
                 let mut renewed_at = now_ms();
+                let mut last_poll = std::time::Instant::now();
+                let mut served = (*served_retirements).clone();
                 while !shutdown.load(Ordering::SeqCst) && !node.is_stopped() {
+                    // Follow the signer file: when the offline tool replaces
+                    // a (possibly compromised) publisher, adopt the new one and
+                    // renew at once, so the old publisher stops being the
+                    // current signer and readers get a locator it did not sign.
+                    let mut force = false;
+                    if last_poll.elapsed() >= Duration::from_secs(2) {
+                        last_poll = std::time::Instant::now();
+                        if let Some(slot) = &signer {
+                            match slot.reload_if_changed() {
+                                Ok(SignerReload::Adopted) => {
+                                    eprintln!("mini-anon-node: adopted a replaced signer");
+                                    force = true;
+                                }
+                                Ok(SignerReload::Unchanged) => {}
+                                Err(e) => eprintln!(
+                                    "mini-anon-node: signer file refused ({e}); keeping the current signer"
+                                ),
+                            }
+                        }
+                    }
                     let now = now_ms();
-                    if now < renewed_at || now - renewed_at >= interval_ms {
+                    if force || now < renewed_at || now - renewed_at >= interval_ms {
                         let outcome = (|| {
+                            // New endorsements dropped into the served files
+                            // are picked up now; an unreadable set keeps the
+                            // last good one.
+                            match load_served(&served_paths) {
+                                Ok(list) => served = list,
+                                Err(e) => eprintln!(
+                                    "mini-anon-node: served retirements unchanged ({e})"
+                                ),
+                            }
                             // Renew the locator first so the refreshed view
                             // carries it.
                             if let (Some(authority), Some(path), Some(endpoint)) =
                                 (&signer, &locator_path, &endpoint)
                             {
                                 let bundle = renew_locator(
-                                    authority,
+                                    authority.as_ref(),
                                     network_id,
                                     endpoint.clone(),
                                     path,
                                     now_ms(),
                                     PUBLISH_TTL_MS,
                                 )?;
-                                node.set_evidence(&bundle, &served_retirements)?;
+                                node.set_evidence(&bundle, &served)?;
                             }
                             refresh_approved(&node, &store, &persona, PUBLISH_TTL_MS)?;
                             Ok::<(), mini_anon::AnonError>(())
@@ -620,7 +683,7 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "mini-anon-node --state-dir DIR --tor-bin PATH --tor-blake3 HEX64 --network-id HEX64 \
-             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--serve-retirement FILE]... [--inbox DIR] [--enable-anonymous] [--tor-ready-timeout-ms N]\n\
+             --socks-port N --service-port N --ui-port N [--contact FILE]... [--signer FILE [--post TEXT]... [--write-locator FILE]] [--withdraw ID]... [--retirement FILE]... [--serve-retirement FILE]... [--inbox DIR] [--enable-anonymous] [--require-bootstrap [--tor-bootstrap-timeout-ms N]] [--tor-ready-timeout-ms N]\n\
              Starts offline unless --enable-anonymous. Prints a single-use launch URL. No anonymity \
              is claimed; unaudited; no live-Tor test."
         );

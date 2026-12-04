@@ -113,5 +113,6 @@ pub use service::{
     serve_connection, serve_one, PublicStream,
 };
 pub use tor::{
-    render_torrc, HiddenServicePorts, TorConfig, TorProcess, TorProvider, MAX_CONNECT_TIMEOUT,
+    bootstrap_progress, render_torrc, HiddenServicePorts, TorConfig, TorProcess, TorProvider,
+    MAX_CONNECT_TIMEOUT,
 };

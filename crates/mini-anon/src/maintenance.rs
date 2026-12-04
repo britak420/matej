@@ -71,23 +71,43 @@ pub fn request_withdrawal(state_dir: &Path, id: &mini_objects::ObjectId) -> Resu
     // Validated base58 ids are alphanumeric: the name cannot escape the dir.
     mini_objects::ObjectId::parse(id.as_str()).map_err(|_| AnonError::Malformed)?;
     let dir = withdrawal_dir(state_dir);
-    if !dir.exists() {
-        mini_durable::create_dir_all(&dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
+    let created = match std::fs::symlink_metadata(&dir) {
+        Ok(meta) if !meta.file_type().is_dir() || meta.file_type().is_symlink() => {
+            return Err(AnonError::CapabilityDenied);
+        }
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            mini_durable::create_dir_all(&dir)?;
+            true
+        }
+        Err(e) => return Err(e.into()),
+    };
+    // Never follow a pre-existing symlink and never silently chmod an
+    // operator's existing directory (including an unrelated private dir).
+    let meta = std::fs::symlink_metadata(&dir)?;
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return Err(AnonError::CapabilityDenied);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if created {
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        } else if meta.permissions().mode() & 0o022 != 0 {
+            return Err(AnonError::CapabilityDenied);
         }
     }
+    #[cfg(not(unix))]
+    let _ = created;
     let path = dir.join(format!("{}.{WITHDRAW_EXTENSION}", id.as_str()));
     mini_durable::atomic_replace(&path, b"withdraw\n")?;
     Ok(path)
 }
 
 /// Apply every pending withdrawal request: tombstone each id in the durable
-/// journal first (so a restart cannot bring it back), delete the request, then
-/// rebuild the public view without it, which also cuts any reply still being
-/// sent from the old one. Returns how many were applied.
+/// journal first (so a restart cannot bring it back), rebuild the public view
+/// without it (also cutting in-flight replies), and **only then** remove the
+/// request as evidence of completion. Returns how many were applied.
 ///
 /// Only regular files named `<valid object id>.withdraw` count; anything else
 /// is ignored. A damaged journal is an error and the request file stays.
@@ -98,13 +118,34 @@ pub fn apply_withdrawals<C: AnonymousConnector>(
     persona: &Did,
     ttl_ms: u64,
 ) -> Result<usize> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
+    // The consumer checks the directory too, not only the tool that writes to
+    // it: a symlinked directory, or one anybody else can write to, could feed
+    // this node withdrawals from someone who is not its owner.
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e.into()),
     };
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return Err(AnonError::CapabilityDenied);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o022 != 0 {
+            return Err(AnonError::CapabilityDenied);
+        }
+    }
+    let entries = std::fs::read_dir(dir)?;
     let mut pending = Vec::new();
-    for entry in entries.take(MAX_WITHDRAWAL_ENTRIES) {
+    let mut examined = 0usize;
+    for entry in entries {
+        examined += 1;
+        if examined > MAX_WITHDRAWAL_ENTRIES {
+            // Silently truncating directory enumeration can starve a valid
+            // withdrawal behind junk files for the entire node lifetime.
+            return Err(AnonError::LimitExceeded);
+        }
         let path = entry?.path();
         if path.extension().and_then(|e| e.to_str()) != Some(WITHDRAW_EXTENSION) {
             continue;
@@ -128,16 +169,33 @@ pub fn apply_withdrawals<C: AnonymousConnector>(
     if pending.is_empty() {
         return Ok(0);
     }
-    // Journal, request removal and republication are one step: a concurrent
-    // refresh must see all of it or none of it.
+    // Journal and republication are one serialised step. An error after
+    // receiving a valid withdrawal must close hosting rather than leaving a
+    // stale in-memory view readable while its journal already says withdrawn.
     let _step = node.lock_maintenance();
     for (id, _) in &pending {
-        store.withdraw(id)?;
+        if let Err(e) = store.withdraw(id) {
+            node.stop_all();
+            return Err(e);
+        }
     }
+    if let Err(e) = refresh_locked(node, store, persona, ttl_ms) {
+        node.stop_all();
+        return Err(e);
+    }
+    // A request disappears only *after* the new view is live (or withdrawn).
+    // If an unlink fails, do not claim success; retrying the tombstone is
+    // bounded because PublicationStore::withdraw is now idempotent on disk.
     for (_, path) in &pending {
-        let _ = mini_durable::remove_file(path);
+        match mini_durable::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                node.stop_all();
+                return Err(e.into());
+            }
+        }
     }
-    refresh_locked(node, store, persona, ttl_ms)?;
     Ok(pending.len())
 }
 
@@ -346,6 +404,115 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_refresh_fails_closed_and_does_not_consume_the_request() {
+        let d = dir("failed-refresh");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        root.export_signer(&d.join("hot/signer")).unwrap();
+        let signer = OnlineSigner::open(&d.join("hot/signer")).unwrap();
+        let make = |text: &str| {
+            signer
+                .compose_public_post(PublicPostRequest {
+                    text: text.to_string(),
+                    timestamp_ms: NOW,
+                })
+                .unwrap()
+        };
+        let (keep, withdraw) = (make("keep"), make("withdraw"));
+        let store = PublicationStore::open(&d.join("published")).unwrap();
+        store.approve(&keep).unwrap();
+        store.approve(&withdraw).unwrap();
+        let node = AnonNode::new(NET, d.join("node"), NoNetwork, clock).unwrap();
+        node.set_profile(crate::NetworkProfile::AnonymousOnly);
+        refresh_approved(&node, &store, &signer.persona(), 100_000).unwrap();
+
+        let state = d.join("state");
+        let request = request_withdrawal(&state, withdraw.id()).unwrap();
+        // An unrelated approved object is corrupted after the first view was
+        // built. Tombstoning succeeds but rebuilding the new view fails.
+        std::fs::write(
+            d.join("published/objects").join(keep.id().as_str()),
+            b"corrupt",
+        )
+        .unwrap();
+        let err = apply_withdrawals(
+            &withdrawal_dir(&state),
+            &node,
+            &store,
+            &signer.persona(),
+            100_000,
+        )
+        .unwrap_err();
+        assert!(matches!(err, AnonError::Object(_)), "{err}");
+        assert!(
+            request.exists(),
+            "a failed rebuild must never acknowledge completion"
+        );
+        assert_eq!(store.approved_ids().unwrap(), vec![keep.id().clone()]);
+        assert!(node.is_stopped(), "the old view must be made unreachable");
+        assert!(node.public_host().current(clock).is_none());
+        drop(node);
+        drop(store);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn too_many_unrelated_files_cannot_silently_starve_withdrawals() {
+        let d = dir("withdrawal-flood");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        root.export_signer(&d.join("hot/signer")).unwrap();
+        let signer = OnlineSigner::open(&d.join("hot/signer")).unwrap();
+        let store = PublicationStore::open(&d.join("published")).unwrap();
+        let node = AnonNode::new(NET, d.join("node"), NoNetwork, clock).unwrap();
+        let dir = d.join("requests");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..=MAX_WITHDRAWAL_ENTRIES {
+            std::fs::write(dir.join(format!("junk-{i:04}.ignored")), b"junk").unwrap();
+        }
+        assert_eq!(
+            apply_withdrawals(&dir, &node, &store, &signer.persona(), 100_000).unwrap_err(),
+            AnonError::LimitExceeded,
+        );
+        drop(node);
+        drop(store);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn existing_withdrawal_directory_must_be_private_and_not_a_symlink() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let d = dir("withdrawal-symlink");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        root.export_signer(&d.join("hot/signer")).unwrap();
+        let signer = OnlineSigner::open(&d.join("hot/signer")).unwrap();
+        let post = signer
+            .compose_public_post(PublicPostRequest {
+                text: "post".to_string(),
+                timestamp_ms: NOW,
+            })
+            .unwrap();
+        let state = d.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(d.join("other")).unwrap();
+        let req_dir = withdrawal_dir(&state);
+        symlink(d.join("other"), &req_dir).unwrap();
+        assert_eq!(
+            request_withdrawal(&state, post.id()).unwrap_err(),
+            AnonError::CapabilityDenied
+        );
+        std::fs::remove_file(&req_dir).unwrap();
+        std::fs::create_dir_all(&req_dir).unwrap();
+        std::fs::set_permissions(&req_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            request_withdrawal(&state, post.id()).unwrap_err(),
+            AnonError::CapabilityDenied
+        );
+        drop(signer);
+        drop(root);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
     fn concurrent_refresh_and_withdrawal_never_fail_or_resurrect_content() {
         let d = dir("race");
         let root = RootCustody::create(&d.join("cold/root")).unwrap();
@@ -390,6 +557,69 @@ mod tests {
             node.public_host().current(clock).unwrap().0.ids(),
             vec![posts[5].id().clone()]
         );
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_consuming_side_also_refuses_a_symlinked_or_shared_writable_request_directory() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = dir("consumer-dir");
+        let root = RootCustody::create(&d.join("cold/root")).unwrap();
+        root.export_signer(&d.join("hot/signer")).unwrap();
+        let signer = OnlineSigner::open(&d.join("hot/signer")).unwrap();
+        let post = signer
+            .compose_public_post(PublicPostRequest {
+                text: "keep".to_string(),
+                timestamp_ms: NOW,
+            })
+            .unwrap();
+        let store = PublicationStore::open(&d.join("published")).unwrap();
+        store.approve(&post).unwrap();
+        let node = AnonNode::new(NET, d.join("node"), NoNetwork, clock).unwrap();
+        node.set_profile(crate::NetworkProfile::AnonymousOnly);
+        refresh_approved(&node, &store, &signer.persona(), 100_000).unwrap();
+
+        // A real request sits in a directory someone else swapped for a symlink.
+        let real = d.join("elsewhere");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            real.join(format!("{}.withdraw", post.id().as_str())),
+            b"withdraw\n",
+        )
+        .unwrap();
+        let link = d.join("withdrawals");
+        symlink(&real, &link).unwrap();
+        assert_eq!(
+            apply_withdrawals(&link, &node, &store, &signer.persona(), 100_000).unwrap_err(),
+            AnonError::CapabilityDenied
+        );
+        // A directory writable by group or others is refused as well.
+        std::fs::remove_file(&link).unwrap();
+        std::fs::create_dir_all(&link).unwrap();
+        std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o772)).unwrap();
+        std::fs::write(
+            link.join(format!("{}.withdraw", post.id().as_str())),
+            b"withdraw\n",
+        )
+        .unwrap();
+        assert_eq!(
+            apply_withdrawals(&link, &node, &store, &signer.persona(), 100_000).unwrap_err(),
+            AnonError::CapabilityDenied
+        );
+        // Nothing was acted on: the object is still approved and the request stays.
+        assert_eq!(store.approved_ids().unwrap(), vec![post.id().clone()]);
+        assert!(link
+            .join(format!("{}.withdraw", post.id().as_str()))
+            .exists());
+        // Owner-only, it works.
+        std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            apply_withdrawals(&link, &node, &store, &signer.persona(), 100_000).unwrap(),
+            1
+        );
+        drop(node);
+        drop(store);
         std::fs::remove_dir_all(d).unwrap();
     }
 }
