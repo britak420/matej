@@ -429,7 +429,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, AnonError::Object(_)), "{err}");
-        assert!(request.exists(), "a failed rebuild must never acknowledge completion");
+        assert!(
+            request.exists(),
+            "a failed rebuild must never acknowledge completion"
+        );
         assert_eq!(store.approved_ids().unwrap(), vec![keep.id().clone()]);
         assert!(node.is_stopped(), "the old view must be made unreachable");
         assert!(node.public_host().current(clock).is_none());
@@ -452,8 +455,7 @@ mod tests {
             std::fs::write(dir.join(format!("junk-{i:04}.ignored")), b"junk").unwrap();
         }
         assert_eq!(
-            apply_withdrawals(&dir, &node, &store, &signer.persona(), 100_000)
-                .unwrap_err(),
+            apply_withdrawals(&dir, &node, &store, &signer.persona(), 100_000).unwrap_err(),
             AnonError::LimitExceeded,
         );
         drop(node);
@@ -486,11 +488,7 @@ mod tests {
         );
         std::fs::remove_file(&req_dir).unwrap();
         std::fs::create_dir_all(&req_dir).unwrap();
-        std::fs::set_permissions(
-            &req_dir,
-            std::fs::Permissions::from_mode(0o777),
-        )
-        .unwrap();
+        std::fs::set_permissions(&req_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert_eq!(
             request_withdrawal(&state, post.id()).unwrap_err(),
             AnonError::CapabilityDenied
